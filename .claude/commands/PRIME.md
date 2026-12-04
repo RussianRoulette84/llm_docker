@@ -26,7 +26,7 @@ command to **refresh your mental model** and check nothing has drifted.
 ```
 llm-docker/
 ├── README.md, CHANGELOG.md, CLAUDE.md, .gitignore
-├── logo.png, screenshot.png
+├── hero.png, icon.png
 ├── logs/                   ← gitignored runtime log directory
 ├── .claude/                ← this directory (agents/commands/skills)
 └── src/

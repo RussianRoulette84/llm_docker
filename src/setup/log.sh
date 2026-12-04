@@ -48,15 +48,21 @@ _log_write_file() {
 # _log SOURCE [ERROR|WARNING|INFO] MESSAGE... — stdout + file.
 _log() {
     local source="$1"; shift
-    local level=""
+    local level="" name=""
     case "${1:-}" in
         ERROR|WARNING|INFO)
+            name="$1"
             level="[$1]"
             shift
             ;;
     esac
     local line="[$source]${level} $*"
-    printf '%s\n' "$line"
+    # While the startup tree is drawing, show it as a line under the current step.
+    if [ -n "${BOOT_ACTIVE:-}" ]; then
+        boot_note "$name" "$*"
+    else
+        printf '%s\n' "$line"
+    fi
     _log_write_file "$line"
 }
 

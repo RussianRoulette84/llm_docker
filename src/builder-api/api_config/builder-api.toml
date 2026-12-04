@@ -64,7 +64,6 @@
 
 # ── Defaults ──────────────────────────────────────────────────────────
 [defaults]
-password = "${BUILDER_API_P4SS}"
 log_dir  = "~/.llm-docker/logs"
 bind     = "127.0.0.1"
 

@@ -5,6 +5,15 @@ set -e
 # env-gorilla secret injection before launch (sourced; may re-exec the launcher
 # through env-gorilla). Needs $_self_dir because setup.sh isn't sourced yet.
 _self_dir="$( cd "$( dirname "$( realpath "${BASH_SOURCE[0]}" )" )" && pwd )"
+
+# Startup screen: the banner comes first, before the vault unlock (which
+# re-runs this script — the flag keeps it to one banner).
+source "$_self_dir/lib/boot.sh"
+if [ -z "${LLM_DOCKER_BANNER_SHOWN:-}" ]; then
+    boot_banner claude
+    export LLM_DOCKER_BANNER_SHOWN=1
+fi
+
 source "$_self_dir/setup/preflight.sh"
 
 SCRIPT_DIR="$_self_dir"
@@ -39,7 +48,7 @@ case " $* " in
 esac
 
 # Ensure Docker is running (shared helper — see setup/docker.sh).
-_ensure_docker_running CLD
+boot_mac CLD
 
 # Quick pre-scan for the two rebuild flags:
 #   --build         smart rebuild: re-runs install scripts inside the existing
@@ -56,8 +65,8 @@ for _arg in "$@"; do
     case "$_arg" in
         --rebuild-force)
             _user_requested_force_rebuild=true
-            _log CLD "Force rebuild (--rebuild-force) — removing llm-docker-claude:latest + llm-docker:latest..."
-            docker rmi llm-docker-claude:latest llm-docker:latest 2>/dev/null || true
+            _log CLD "Force rebuild (--rebuild-force) — removing llm-docker-claude:latest..."
+            docker rmi llm-docker-claude:latest 2>/dev/null || true
             ;;
         --build)
             _user_requested_build=true
@@ -122,18 +131,14 @@ fi
 unset _tmux_flip_kvs _tmux_flip_labels
 
 # Auto-setup on first run (dirs, .env, image).
-# Build the claude-only image (llm-docker-claude:latest). If install.sh has
-# already produced the combined llm-docker:latest, that's reused — otherwise
-# we skip the opencode install entirely. --rebuild-force already wiped any
-# existing image above, so this falls into the full-build path.
-run_setup claude
-
-# Smart rebuild (--build): re-run install scripts inside the existing image
-# and commit. No-op when --rebuild-force already triggered a full build via
-# run_setup, since the image is now fresh.
-if [ "$_user_requested_build" = true ] && [ "$_user_requested_force_rebuild" != true ]; then
-    setup_image_incremental claude || _log CLD ERROR "Smart rebuild reported errors — see logs/llm-docker.log"
-fi
+# Build the claude-only image (llm-docker-claude:latest) when it's missing.
+# --rebuild-force already wiped it above, so this falls into the full build.
+# Smart rebuild (--build) re-runs the install scripts inside the existing
+# image; skipped after --rebuild-force, whose full build is already fresh.
+_smart_build=false
+[ "$_user_requested_build" = true ] && [ "$_user_requested_force_rebuild" != true ] && _smart_build=true
+boot_image claude "$_smart_build"
+unset _smart_build
 unset _user_requested_build _user_requested_force_rebuild
 
 # DOCKER_DIR = container-side parent for every mount (default /root).
@@ -166,6 +171,7 @@ WINDOW_COUNT=1
 WINDOW_DELAY=0.5
 CONTINUE_SESSION=false
 RESUME_SESSION=""
+PICK_SESSION=false        # -cc: arrow-key menu of this folder's chats
 SLOT=""
 START_API=false           # --api / -a toggle; see _maybe_start_api below
 START_API_BG=false        # -ab / --api-bg: skip the window, background only
@@ -194,6 +200,10 @@ while [[ $# -gt 0 ]]; do
             # Stop parsing; everything after `--` passes through to claude.
             shift
             break
+            ;;
+        -cc|--pick)
+            PICK_SESSION=true
+            shift
             ;;
         -c|--continue)
             # -c alone = continue. -c UUID = resume specific session. -c NUMBER = continue + window count.
@@ -289,6 +299,8 @@ POSITIONAL
 SESSION / SLOT
   -c, --continue        Continue the most recent session in this directory.
   -c <SESSION_ID>       Resume a specific Claude session by UUID.
+  -cc, --pick           Pick the chat to reopen from a menu (title, age, size,
+                        last prompts). Needs fzf.
   --slot <N>            Auto-save/restore a tagged session for slot N.
                         `-c --slot N` resumes slot N's last session.
   -d, --delay <sec>     Seconds between opening windows (default: 0.5).
@@ -325,7 +337,7 @@ TMUX MODES  (mutually exclusive — pick at most one)
 BUILDER API
   -a, --api [bool]      Spawn the host-side builder-api daemon in a new
                         terminal. `-a` alone = on. `-a false` = off.
-                        Default: off. Requires BUILDER_API_PASSWORD in .env.
+                        Default: off. Requires BUILDER_API_P4SS in .env.
 
 YOLO MODE
   (default: ON)         Claude launches with --dangerously-skip-permissions AND
@@ -350,7 +362,7 @@ CONTAINER LIFECYCLE
                         install_cli.sh. Falls back to a full build when no
                         image exists yet.
   --rebuild-force       Full rebuild from the Dockerfile — removes
-                        llm-docker-claude:latest + llm-docker:latest, then
+                        llm-docker-claude:latest, then
                         rebuilds from scratch. Slow but clean. Use when --build
                         cruft is bothering you, or when you've edited the
                         Dockerfile itself.
@@ -377,8 +389,8 @@ EXAMPLES
   cld -c -- --permission-mode plan   Resume + pass plan mode to claude
 
 CONFIG (in src/)
-  .env                  Secrets: ANTHROPIC_API_KEY, BUILDER_API_PASSWORD,
-                        LLM_DOCKER_SSH_AUTHORIZED_KEYS
+  .env                  Secrets: _4NTHR0P1C_H4NDLE, BUILDER_API_P4SS,
+                        LLM_D0CKER_SHH_4UTH_PBLKZ
   llm-docker.conf       Everything else: DOCKER_DIR, WORKSPACE_DIR,
                         SANDBOX_ENABLED, INTERNET_ACCESS, INSTALL_* groups,
                         SSH settings, Claude tuning
@@ -426,9 +438,9 @@ fi
 unset _tmux_mode_count
 
 # --clean: stop + remove any leftover llm-docker containers before launching.
-# Matches containers spawned by cld (claude-<pid>) and ocd (llm-docker-opencode-<pid>).
+# Matches containers spawned by cld (claude-PROJECT-PORT) and ocd (opencode-PROJECT-PORT).
 if [ "$CLEAN_CONTAINERS" = true ]; then
-    # Label-based so both llm-docker:latest and llm-docker-<tool>:latest match.
+    # Label-based so containers of every llm-docker image match.
     _leftover_ids=$(docker ps -aq --filter "label=com.docker.compose.project=llm-docker" 2>/dev/null)
     if [ -n "$_leftover_ids" ]; then
         _log CLD "Cleaning up $(echo "$_leftover_ids" | wc -l | tr -d ' ') leftover llm-docker container(s)..."
@@ -525,6 +537,18 @@ _save_terminal_session() {
     return 0
 }
 
+# -cc: the menu decides which chat opens (or a fresh one).
+if [ "$PICK_SESSION" = true ]; then
+    if ! _picked="$(_pick_session claude "$(_claude_session_dir "$CURRENT_DIR")")"; then
+        boot_fail chat "no chat picked"
+        exit 0
+    fi
+    CONTINUE_SESSION=false
+    RESUME_SESSION=""
+    [ "$_picked" = new ] || RESUME_SESSION="$_picked"
+    unset _picked
+fi
+
 if [ -n "$SLOT" ]; then
     SLOT_FILE="$CLAUDE_HOME/.claude/slot_${SLOT}.id"
     if [ -f "$SLOT_FILE" ] && [ -z "$RESUME_SESSION" ] && [ "$CONTINUE_SESSION" = true ]; then
@@ -551,7 +575,7 @@ if [ "$CONTINUE_SESSION" = true ] && [ -z "$RESUME_SESSION" ] && [ -z "$SLOT" ];
         # No live chat remembered for this tab: fall through to claude's own
         # --continue, which opens the folder's most recently used chat. (The
         # "no chats at all" guard below turns this into a genuinely fresh one.)
-        _log CLAUDE "no remembered chat for this tab — opening the most recent one"
+        _log_silent CLAUDE "no remembered chat for this tab — opening the most recent one"
     fi
     unset _TS_SDIR
 fi
@@ -561,7 +585,8 @@ fi
 if [ -n "$RESUME_SESSION" ]; then
     _TS_SDIR=$(_claude_session_dir "$CURRENT_DIR")
     if ! _claude_session_alive "$RESUME_SESSION"; then
-        _log CLAUDE "session $RESUME_SESSION not found — starting fresh"
+        _BOOT_CHAT_NOTE="chat ${RESUME_SESSION:0:8} is gone — starting fresh"
+        _log_silent CLAUDE "session $RESUME_SESSION not found — starting fresh"
         RESUME_SESSION=""
         CONTINUE_SESSION=false
     fi
@@ -572,12 +597,21 @@ fi
 # the project has no chats at all. Start fresh instead.
 if [ "$CONTINUE_SESSION" = true ] && [ -z "$RESUME_SESSION" ]; then
     if ! ls "$(_claude_session_dir "$CURRENT_DIR")"/*.jsonl >/dev/null 2>&1; then
-        _log CLAUDE "no chats in this project yet — starting fresh"
+        _log_silent CLAUDE "no chats in this project yet — starting fresh"
         CONTINUE_SESSION=false
     fi
 fi
 
-# Function to run a single Claude container
+if [ -n "$RESUME_SESSION" ]; then
+    boot_ok chat "resuming ${RESUME_SESSION:0:8}"
+elif [ "$CONTINUE_SESSION" = true ]; then
+    boot_ok chat "most recent chat"
+else
+    boot_ok chat "new chat"
+fi
+[ -n "${_BOOT_CHAT_NOTE:-}" ] && boot_note WARNING "$_BOOT_CHAT_NOTE"
+unset _BOOT_CHAT_NOTE
+
 
 # --api: start the builder-api BEFORE fan-out so we spawn it exactly once
 # (multi-llm-docker.applescript's children don't inherit START_API).

@@ -11,6 +11,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import banner as _banner                   # noqa: E402
+from alerts import JobAlerts               # noqa: E402
 import config as _config                   # noqa: E402
 from build_queue import BuildQueue         # noqa: E402
 from events import EventStore              # noqa: E402
@@ -51,6 +52,8 @@ class AppContext:
         # colored line on stderr. Subscribed BEFORE the first event so
         # `server_started` lands in the user's view too.
         self.events.subscribe(_banner.event_line)
+        # Long jobs → LLM Docker Companion alert (see alerts.py).
+        self.events.subscribe(JobAlerts(cfg.name))
 
         # Hot-reload of host config (re-added in v2.9). Watches the
         # api_config directory mtimes; on change, reloads the project
@@ -174,16 +177,14 @@ class AppContext:
             },
         )
         # Reprint the banner so the operator sees the new job set.
-        try:
-            sys.stderr.write("\033[2J\033[H")
+        with _banner.OUT_LOCK:
+            sys.stderr.write(_banner.CLEAR_ALL)
             _banner.show_banner(
                 new_cfg.name, new_cfg.bind, new_cfg.port,
                 list(new_cfg.jobs.keys()),
             )
             _banner._recent_events.clear()
             _banner.reset_event_tail()
-        except Exception:
-            pass
 
 
 # ---------------------------------------------------------------------------

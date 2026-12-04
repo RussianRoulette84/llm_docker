@@ -1,31 +1,29 @@
 # 🐳 llm-docker
 
-![Version](https://img.shields.io/badge/Version-v4.0.0-blue?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-v4.1.0-blue?style=for-the-badge)
 ![OpenCode](https://img.shields.io/badge/OpenCode-Supported-00A86B?style=for-the-badge&logo=openai&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude_Code-Supported-D1913C?style=for-the-badge&logo=anthropic&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Isolated-2496ED?style=for-the-badge&logo=docker&logoColor=white)
 ![Security](https://img.shields.io/badge/Security-Sandboxed-8A2BE2?style=for-the-badge&logo=lock&logoColor=white)
 ![Shell](https://img.shields.io/badge/Shell-Automated-4EAA25?style=for-the-badge&logo=gnu-bash&logoColor=white)
 
-![Logo](logo.png)
+![Hero](hero.png)
 
 ---
 
-## LLM Docker
-
 Your *AI cage* for Claude Code / OpenCode
 
-**llm-docker** provides a secure, sandboxed environment for running **OpenCode** and **Claude Code** with complete data isolation and privacy, made for hardcore software developers who want to run multiple tmux claude sessions and orchestrate the shit out of AI :)
+**llm-docker** provides a secure, sandboxed environment for running **OpenCode** and **Claude Code** with complete data isolation and privacy, made for hardcore software developers who want to run multiple tmux claude sessions. It also has a local API allowing Docker to Lint/Test/Build/Run/Debug(queued)/Read Logs/Debug on your host machine.
 
 ---
 
 ## Quick Start
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/RussianRoulette84/llm-docker/master/src/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/yaro-slav-it/llm-docker/master/src/install.sh)
 ```
 
-> 📦 One-command installer: Creates dirs, walks the user through workspace bind-mount config + API keys + behavior toggles, builds docker image, links `cld`/`ocd` to PATH. Works via `curl` pipe.
+📦 One-command installer: Creates dirs, walks the user through workspace bind-mount config + API keys + behavior toggles, builds docker image, links `cld`/`ocd` to PATH. Works via `curl` pipe.
 
 ![Installer](docs/llm-docker-screenshots/src-install.png)
 
@@ -42,9 +40,9 @@ Then just run:
 
 Check out my other **Docker/AI/Sec** related stuff:
 
-* [S3C Gorilla](https://github.com/RussianRoulette84/s3c-gorilla) - SSH & ENV injecting into memory using KeePassXC/ TouchID / Secure Enclosure Chip
-* [LLM Snitch](https://github.com/RussianRoulette84/llm-snitch) - Ai Firewall - report (soon block) what your local AI/LLM does — filesystem, keychain, processes, network
-* [Clawfather](https://github.com/RussianRoulette84/clawfather) - ClawFather setup wizard is a better, more secure way to install OpenClaw with Docker.
+* [S3C Gorilla](https://github.com/yaro-slav-it/s3c-gorilla) - SSH & ENV injecting into memory using KeePassXC/ TouchID / Secure Enclosure Chip
+* [LLM Snitch](https://github.com/yaro-slav-it/llm-snitch) - Ai Firewall - report (soon block) what your local AI/LLM does — filesystem, keychain, processes, network
+* [Clawfather](https://github.com/yaro-slav-it/clawfather) - ClawFather setup wizard is a better, more secure way to install OpenClaw with Docker.
 * 
 ---
 
@@ -101,6 +99,7 @@ Optionally it bind-mounts your `~/Projects` workspace folder into Docker as work
   - [Parallel launches in the same workdir](#parallel-launches-in-the-same-workdir)
 - [Docker ↔ Host mappings](#docker-host-mappings)
 - [SSH Access](#-ssh-access)
+- [Companion App (macOS)](#-companion-app-macos)
 - [Builder API](#-builder-api-optional)
 - [Roadmap](#-roadmap)
 
@@ -117,6 +116,10 @@ Optionally it bind-mounts your `~/Projects` workspace folder into Docker as work
 * ✅ **Slot-based multi-session support** - Run `N` Claude/OpenCode instances side by side, each with its own persistent session (`cld --slot N` / `ocd --slot N`).
 * ✅ **SSH support (optional)** - Communicate with Claude inside Docker through SSH (useful for Claude orchestrating apps, like `Conductor` for macOS or even VSCode). Public-key auth only (passwords disabled).
 * ✅ **Builder API (optional)** - Local API allowing Docker to Lint/Test/Build/Run/Debug(queued)/ReadLogs/DebugViaWS
+* ✅ **Companion alerts (macOS)** - Popups when Claude/OpenCode finishes or needs you, a long job ends, a container crashes, Docker is down or the vault waits for Touch ID. Only when you're not on that tab; click to jump there.
+* ✅ **Companion control center (macOS)** - Menu-bar app: live sessions with context rings, usage-limit rings, Docker health warnings, "never sleep while LLM-Docker works", quick launch, a Turn off button for bedtime, and a Settings window for `llm-docker.conf`.
+* ✅ **Dropbox (macOS)** - Screenshots (region `Cmd+Shift+1`, window, whole screen), clipboard images, files dropped on the menu icon and short screen recordings land in `~/.llm-docker/dropbox` (same path inside the container), path copied. Tell Claude `/ss` or "see the file I dropped".
+* ✅ **Fixed tab colors** - Every project has its own iTerm tab color (Settings → Tab colors, or `TAB_COLORS` in `llm-docker.conf`); a 2nd / 3rd window of the same project gets a darker / brighter shade.
 
 ### 🔒 Security Features
 
@@ -130,20 +133,23 @@ Optionally it bind-mounts your `~/Projects` workspace folder into Docker as work
 * ✅ **Claude agent permission hardening** - `.claude/settings.local.json` ships with ~200 deny rules: secret reads, install scripts, shell-exec escape hatches, chain-operator variants, path-traversal patterns, and explicit container-escape guards (`*docker.sock*`, `nsenter`, `--privileged`, kernel namespace tools).
 * ✅ **Config self-unlock protection** - Claude cannot edit its own `.claude/settings*.json`, `.git/hooks/`, `.github/workflows/`, or `.vscode/tasks.json` — no prompt-injection path to loosen its own rules.
 * ✅ **Builder API host-only config** - All jobs the Builder API can execute live in `~/.llm-docker/api_config/` on the host — outside every bind-mount. Per-project `.builder-api.toml` files are ignored. A prompt-injected agent inside a project container CANNOT add new jobs, edit a job's command, or otherwise widen what runs on your Mac; the daemon refuses to read anything from container-writable paths. Plugin support was removed entirely (was a host-exec escape vector).
-* ✅ **SSH key-only authentication** - When SSH is enabled, passwords are disabled (`PasswordAuthentication no`). Root login requires a matching key in `LLM_DOCKER_SSH_AUTHORIZED_KEYS`. Host keys persist across rebuilds for stable fingerprint.
+* ✅ **SSH key-only authentication** - When SSH is enabled, passwords are disabled (`PasswordAuthentication no`). Root login requires a matching key in `LLM_D0CKER_SHH_4UTH_PBLKZ`. Host keys persist across rebuilds for stable fingerprint.
 * ✅ **Graceful cleanup** - Background watchdog kills containers on terminal close, CMD+Q, or crash.
 * ✅ **Delete-safe `rm` shim** - `/usr/local/bin/rm` inside the container routes deletes to the macOS Trash (recoverable) via the builder-api, or `trash-cli` as fallback. Protected roots (`/`, `$HOME`, mount points, `.claude/`, `.config/`) refuse outright. This is **one onion layer** — it catches tools that shell out to `rm`; anything that deletes another way (python `os.remove`, `busybox rm`, `/bin/unlink`, `dd`, `find -delete`, direct syscalls) bypasses it. The layer stacks with the workspace read-only mount + Trash routing + macOS snapshots for real safety.
 
 ### ⚙️ Configuration Features
 
-* ✅ **Config split** - secrets (`OPENAI_API_KEY`, `ZAI_API_KEY`, `ANTHROPIC_API_KEY`, `BUILDER_API_PASSWORD`) in `src/.env` (gitignored; `.env.example` template is committed). Everything else (workspace paths, sandbox, network, Claude tuning) in `src/llm-docker.conf` (tracked — edit in place).
+* ✅ **Config split** - secrets (`_0P3N4I_H4NDLE`, `Z41_H4NDLE`, `_4NTHR0P1C_H4NDLE`, `BUILDER_API_P4SS`) in `src/.env` (gitignored; `.env.example` template is committed). Everything else (workspace paths, sandbox, network, Claude tuning) in `src/llm-docker.conf` (tracked — edit in place).
 * ✅ **Config file support** - JSONC format with comments for OpenCode
 * ✅ **Model customization** - Configure agents and models per your needs
 * ✅ **Custom hostname** - Easy identification (`llm-docker`)
 
 ### Misc features
+* ✅ **Startup screen** - The banner first, then every start-up step (vault, Docker, image, panels, chat, container, SSH, updates) in one tree with live spinners
+* ✅ **Honest build progress** - `--build` shows a real percentage and time left from fixed step times; a first full build shows its step count and time so far
 * ✅ **Auto-start Docker** - Automatically starts Docker Desktop on macOS, then launches your tool and restores session
 * ✅ **Graceful cleanup** - Background watchdog kills containers on terminal close, CMD+Q, or crash
+* ✅ **Double Ctrl+C to quit ocd** - Like Claude Code: one Ctrl+C does nothing, two quick ones quit (OpenCode's leader shortcuts start with Ctrl+C instead of Ctrl+X)
 
 
 ### Command Options
@@ -165,6 +171,7 @@ cld ./my-project 4 -c --slot 1 --delay 0.3 -a -- --permission-mode plan
 | `<N>` (numeric) | Open N terminal windows in the macOS grid layout. Default: 1. |
 | `-c` / `--continue` | Continue the most recent session in this directory. |
 | `-c <uuid>` | Resume a specific session by its UUID. |
+| `-cc` / `--pick` | Pick the chat to reopen from an arrow-key menu (title, age, size, last prompts). Needs `fzf`. |
 | `--slot <N>` | Auto-save/restore a tagged session for slot N. `-c --slot N` resumes that slot's last. |
 | `-c <N>` / `<N> -c` | N windows, each restoring its own slot (`--slot 1..N` auto-assigned per window). |
 | `--delay <sec>` | Seconds between opening windows. Default: `0.5`. |
@@ -172,7 +179,7 @@ cld ./my-project 4 -c --slot 1 --delay 0.3 -a -- --permission-mode plan
 | `-t` / `--tmux` | Wrap the tool in a tmux session inside the container (detach with Ctrl+b d). If your host is already inside tmux, you'll be prompted how to handle nesting. |
 | `-tt` / `--tmux-team [N]` | Multi-pane layout inside one container. Lead pane runs your default model; last pane auto-runs Claude on Haiku (cheap/fast). Default (no N): 1 main + 3 stacked (4 panes). `N=2` side-by-side. `N=3` 1 main + 2 stacked. `N=4` 2x2 grid. |
 | `-tr` / `--tmux-recon` | Launch the [gavraz/recon](https://github.com/gavraz/recon) dashboard — tmux-native multi-session manager for Claude Code. Opt-in via `INSTALL_TMUX_RECON` (installer step 8) or triggered on first use (rebuilds image). |
-| `-tc` / `--tmux-codeman` | Launch the [Ark0N/Codeman](https://github.com/Ark0N/Codeman) web UI on `http://localhost:3000` — session management + real-time xterm.js terminals for Claude/OpenCode. Opt-in via `INSTALL_TMUX_CODEMAN`; the container auto-publishes port `3000` when this flag is used. |
+| `-tc` / `--tmux-codeman` | Launch the [Ark0N/Codeman](https://github.com/Ark0N/Codeman) web UI on `http://127.0.0.1:3000` — session management + real-time xterm.js terminals for Claude/OpenCode. Opt-in via `INSTALL_TMUX_CODEMAN`; the container auto-publishes port `3000` when this flag is used. |
 | `-tcl` / `--tmux-claude` | **cld only.** Launch [nielsgroen/claude-tmux](https://github.com/nielsgroen/claude-tmux) — a tmux popup session manager for Claude Code. Starts `claude` in a tmux session and pre-binds `Ctrl+b Ctrl+c` to the popup. Opt-in via `INSTALL_TMUX_CLAUDE`. |
 | `--clean` | Stop + remove any leftover `llm-docker` containers before launching. |
 | `--dbrestore` | Interactive OpenCode DB repair/restore menu (litestream replica, backups, dumps) — runs instead of opencode. Same tool standalone: `scripts/ocd_db_restore.sh`. |
@@ -233,12 +240,12 @@ Config splits across two files in `src/`. Secrets live in `.env` (gitignored); e
 
 | Variable                         | Purpose                                               | Default |
 | -------------------------------- | ----------------------------------------------------- | ------- |
-| `ANTHROPIC_API_KEY`              | Anthropic API key (skip if using `/login`)            | -       |
-| `OPENAI_API_KEY`                 | OpenAI API key                                        | -       |
-| `ZAI_API_KEY`                    | Z.AI API key                                          | -       |
-| `BUILDER_API_PASSWORD`           | Shared password for the host-side builder-api daemon  | -       |
-| `CODEMAN_PASSWORD`               | Auth password for the Codeman web UI (`cld -tc`)      | -       |
-| `LLM_DOCKER_SSH_AUTHORIZED_KEYS` | SSH public keys (one per line, `\n`-separated)        | -       |
+| `_4NTHR0P1C_H4NDLE`              | Anthropic API key (skip if using `/login`)            | -       |
+| `_0P3N4I_H4NDLE`                 | OpenAI API key                                        | -       |
+| `Z41_H4NDLE`                    | Z.AI API key                                          | -       |
+| `BUILDER_API_P4SS`           | Shared password for the host-side builder-api daemon  | -       |
+| `CDMN_P4SS`               | Auth password for the Codeman web UI (`cld -tc`)      | -       |
+| `LLM_D0CKER_SHH_4UTH_PBLKZ` | SSH public keys (one per line, `\n`-separated)        | -       |
 
 ### Config — `src/llm-docker.conf` (tracked)
 
@@ -261,7 +268,7 @@ Config splits across two files in `src/`. Secrets live in `.env` (gitignored); e
 | `LOG_MAX_KILOBYTES`             | Rotate `logs/llm-docker.log` when exceeded (0 = disable file logging)    | `1024`                    |
 | `BUILDER_API_HOST`              | Hostname the container uses to reach builder-api                        | `host.docker.internal`    |
 | `BUILDER_API_PORT`              | Builder-api daemon port                                                 | `6666`                    |
-| `LLM_DOCKER_SSH_ENABLED`        | Enable sshd inside the container (forces bridge networking)             | `false`                   |
+| `LLM_D0CKER_SHH_EN4BLED`        | Enable sshd inside the container (forces bridge networking)             | `false`                   |
 | `LLM_DOCKER_SSH_PORT`           | Container-side sshd port                                                | `22`                      |
 | `LLM_DOCKER_SSH_HOST_PORT`      | Host port published via `docker -p`                                     | `8884`                    |
 | `IS_SANDBOX`                    | Tells Claude Code it's in a sandbox (allows running as root)            | `1`                       |
@@ -282,7 +289,7 @@ Config splits across two files in `src/`. Secrets live in `.env` (gitignored); e
 | `INSTALL_TMUX_CODEMAN`          | Build-time: Ark0N/Codeman (`cld -tc` / `ocd -tc`)                       | `false`                   |
 | `INSTALL_TMUX_CLAUDE`           | Build-time: nielsgroen/claude-tmux (`cld -tcl`)                         | `false`                   |
 
-**INSTALL_\* flags are build-time:** flipping one requires an image rebuild. Easiest: `cld --build` (or `ocd --build`) — one-command version of `docker rmi llm-docker:latest && cld`. For `INSTALL_TMUX_*`, just pass the corresponding flag (`-tr`/`-tc`/`-tcl`) — the launcher auto-flips the flag and rebuilds on first use.
+**INSTALL_\* flags are build-time:** flipping one requires an image rebuild. Easiest: `cld --build` (or `ocd --build`) — rebuilds that tool's image in place; `--rebuild-force` rebuilds it from scratch. For `INSTALL_TMUX_*`, just pass the corresponding flag (`-tr`/`-tc`/`-tcl`) — the launcher auto-flips the flag and rebuilds on first use.
 
 ## 🏗️ Container Architecture
 
@@ -303,6 +310,9 @@ The llm-docker container includes:
   - `~/.llm-docker/claude/.claude` → `/root/.claude` — sessions, slot files, auth credentials
   - `~/.llm-docker/claude/.config` → `/root/.config` — secondary Claude config
   - `~/.llm-docker/claude/.claude.json` → `/root/.claude.json` — top-level user config (trusted projects, MCP state)
+  - `~/.llm-docker/dropbox` → `/root/.llm-docker/dropbox` — screenshots, clipboard images, dropped files and recordings from the companion app (cld + ocd)
+  - `~/.llm-docker/state` → `/root/.llm-docker/state` — one small file per session (busy / idle, context %, usage limits) for the companion app (cld + ocd)
+  - `~/.llm-docker/alerts` → `/root/.llm-docker/alerts` — alert inbox the companion app follows (cld + ocd)
   - `~/.llm-docker/opencode/.config/opencode` → `/root/.config/opencode` — OpenCode user config, agents, modes
   - `llm-docker-opencode-data` (Docker volume) → `/root/.local/share/opencode` — OpenCode auth + sessions. Lives on the Docker VM's own ext4 (WAL-safe — the macOS bind mount corrupted the SQLite DB, see anomalyco/opencode#14970). Survives rebuilds; `docker volume rm` is the only thing that kills it.
   - `~/.llm-docker/opencode/.local/share/opencode` → `/mnt/opencode-mirror` — disaster-recovery mirror of the volume. `src/docker/opencode-db.sh` seeds an empty volume from it at boot and mirrors changes back: the DB streams continuously via Litestream (`litestream-replica/`, sub-second lag, restores with `litestream restore -o <db> file://<replica>`); auth + slot files sync after each change; a plain full-file copy stays as fallback seed. Watch it live: `tail -f ~/.llm-docker/opencode/.local/share/opencode/db-mirror.log`
@@ -310,7 +320,7 @@ The llm-docker container includes:
   - `src/llm-container-opencode-config.jsonc` → `/opt/llm-docker/templates/opencode.config.jsonc` — OpenCode config template (seeded only on first launch — your host `config.json` is never overwritten)
   - `src/llm-container-claude-settings.json` → `/opt/llm-docker/templates/claude-settings.json` — Claude permissions template (seeded on fresh sessions)
   - `src/docker/docker-entrypoint.sh` → `/usr/local/bin/docker-entrypoint.sh` (ro) — live entrypoint bind
-  - `README.md` → `/opt/llm-docker/README.md` (ro) — source of the version number shown in the startup banner
+  - `src/lib` → `/opt/llm-docker/lib` (ro) — startup screen helpers, so the container draws its part of the cld / ocd startup tree
   - `~/.tmux.conf` → `/root/.tmux.conf` (ro) — **optional**, only mounted when the file exists on host. Your tmux keybindings follow you into the container.
   - `~/.p10k.zsh` → `/root/.p10k.zsh` (ro) — **optional**, only mounted when the file exists on host. Suppresses the Powerlevel10k config wizard on every new shell / tmux pane.
 
@@ -327,6 +337,8 @@ cld -c                   # Continue the most recent Claude session in this dir
 cld -c <uuid>            # Resume a specific Claude session by UUID
 ocd -c                   # Continue the most recent OpenCode session in this dir
 ocd -c <uuid>            # Resume a specific OpenCode session by UUID
+cld -cc                  # Menu: pick which chat to reopen (or a new one)
+ocd -cc                  # Same for OpenCode
 ```
 
 Sessions are scoped to the current workdir — a session started in `~/Projects/foo` won't surface when you launch from `~/Projects/bar`.
@@ -376,7 +388,7 @@ If you run `ocd --slot 1` and `ocd --slot 2` from the same directory simultaneou
 ├── /etc/ssh/keys                                       ← ~/.llm-docker/ssh   (if SSH enabled)
 ├── /opt/llm-docker/templates/claude-settings.json      ← src/llm-container-claude-settings.json
 ├── /opt/llm-docker/templates/opencode.config.jsonc     ← src/llm-container-opencode-config.jsonc
-├── /opt/llm-docker/README.md                           ← README.md   (banner version source)
+├── /opt/llm-docker/lib                                 ← src/lib     (startup screen helpers)
 ├── /usr/local/bin/docker-entrypoint.sh                 ← src/docker/docker-entrypoint.sh
 └── /root
     ├── .claude                           ← ~/.llm-docker/claude/.claude            (cld)
@@ -385,6 +397,9 @@ If you run `ocd --slot 1` and `ocd --slot 2` from the same directory simultaneou
     │   └── opencode                      ← ~/.llm-docker/opencode/.config/opencode (ocd)
     ├── .local/share/opencode             ← ~/.llm-docker/opencode/.local/share/opencode (ocd)
     ├── .cache/opencode                   ← ~/.llm-docker/opencode/.cache/opencode  (ocd)
+    ├── .llm-docker/dropbox               ← ~/.llm-docker/dropbox  (cld + ocd)
+    ├── .llm-docker/state                 ← ~/.llm-docker/state  (cld + ocd)
+    ├── .llm-docker/alerts                ← ~/.llm-docker/alerts  (cld + ocd)
     ├── .tmux.conf                        ← ~/.tmux.conf   (ro, only if the host file exists)
     ├── .p10k.zsh                         ← ~/.p10k.zsh    (ro, only if the host file exists)
     ├── .zprofile                         ← src/docker/zprofile   (ro)
@@ -399,36 +414,101 @@ Enable SSH for remote access and debugging. Public-key auth only (passwords disa
 
 **Enable it** — run `./src/install.sh` and answer Y at step 6/11 (SSH access). The wizard detects `~/.ssh/*.pub`, pre-fills your public key, and writes:
 
-- `LLM_DOCKER_SSH_ENABLED=true`, `LLM_DOCKER_SSH_HOST_PORT=8884`, `LLM_DOCKER_SSH_PORT=22` → `src/llm-docker.conf`
-- `LLM_DOCKER_SSH_AUTHORIZED_KEYS=<your pubkey>` → `src/.env`
+- `LLM_D0CKER_SHH_EN4BLED=true`, `LLM_DOCKER_SSH_HOST_PORT=8884`, `LLM_DOCKER_SSH_PORT=22` → `src/llm-docker.conf`
+- `LLM_D0CKER_SHH_4UTH_PBLKZ=<your pubkey>` → `src/.env`
 
-**Supply a public key** — the installer writes `LLM_DOCKER_SSH_AUTHORIZED_KEYS` to `src/.env`, which `cld`/`ocd` forward into the container on every launch.
+**Supply a public key** — the installer writes `LLM_D0CKER_SHH_4UTH_PBLKZ` to `src/.env`, which `cld`/`ocd` forward into the container on every launch.
 
 For multi-key setups, `\n`-separate them in the same env var:
 
 ```bash
-LLM_DOCKER_SSH_AUTHORIZED_KEYS="ssh-ed25519 ... alice@laptop\nssh-rsa ... bob@desktop"
+LLM_D0CKER_SHH_4UTH_PBLKZ="ssh-ed25519 ... alice@laptop\nssh-rsa ... bob@desktop"
 ```
 
 **Connect**:
 
 ```bash
-ssh -p 8884 root@localhost
+ssh -p 8884 root@127.0.0.1
 ```
 
 **Multiple containers (slot-based ports)**: when `cld --slot N` / `ocd --slot N` is used, the SSH host port is offset by `N - 1` so parallel containers don't collide. Slot 1 → 8884, slot 2 → 8885, slot 3 → 8886, etc. No slot = plain base port.
 
-**Rebuild required** the first time (Dockerfile now pulls openssh-server):
+**Rebuild required** once per tool after turning SSH on, so the image gets the SSH server (the startup screen says so when it's missing):
 
 ```bash
-docker rmi llm-docker:latest && cld
+cld --build
+ocd --build
 ```
 
 **Host-key persistence**: container host keys live at `~/.llm-docker/ssh/` on your host and are bind-mounted into the container. First run generates them; every rebuild reuses them — same fingerprint forever, no `ssh-keygen -R` dance.
 
-**Networking caveat**: `LLM_DOCKER_SSH_ENABLED=true` forces bridge mode (docker `-p` requires it). When SSH is disabled AND `INTERNET_ACCESS=true`, the container uses host networking (faster local loopback).
+**Networking caveat**: `LLM_D0CKER_SHH_EN4BLED=true` forces bridge mode (docker `-p` requires it). When SSH is disabled AND `INTERNET_ACCESS=true`, the container uses host networking (faster local loopback).
 
 --
+
+## 📸 Companion App (macOS)
+
+A menu-bar app that is the control center for llm-docker. Claude lives in Docker and can't see your screen; the companion closes that gap and keeps an eye on everything else.
+
+### 📦 Dropbox — give Claude things to look at
+
+Everything lands in `~/.llm-docker/dropbox`, mounted at the **same path** inside every cld/ocd container (`/root/.llm-docker/dropbox`). The container path is copied to your clipboard each time — paste it into Claude, or just say `/ss`, "see last screenshot", "see the file I dropped", "look at the recording".
+
+| How | Saved as |
+|---|---|
+| `Cmd+Shift+1` → Apple's region picker | `ss_<time>.png` |
+| Menu → Screenshot a window (click one) | `win_<time>.png` |
+| Menu → Screenshot whole screen (one file per display) | `full_<time>_1.png` |
+| Menu → Save clipboard image (copied in Slack, a browser, Figma…) | `clip_<time>.png` |
+| Drop files or folders on the menu-bar icon | `drop_<time>_<name>` |
+| Menu → Record whole screen / an area (drag it) / a window (click it) — stops on click, 30 s at most | `rec_<time>/` — the `.mov` + `frames/001.png…` (2 per second) so Claude can look at it |
+
+* Keeps the newest 100 and at most 2 GB (both in Settings → General); older ones go to the macOS Trash.
+* **Menu → Dropbox:** size and count, open the folder, copy the newest path, and clean screenshots, recordings, dropped files or everything (to the Trash).
+* Only `Cmd+Shift+1` has a shortcut out of the box; give the others one in **Settings → Shortcuts**.
+* Your normal `Cmd+Shift+3/4/5` keep saving to the Desktop — the app never touches the system save location.
+
+### 🖥️ The menu
+
+* **Sessions** — every running cld/ocd with a ring for how full its context is (OpenCode too): `● slav-ai · cld · busy 4m · CPU 12% · 1.2/6 GB · up 2h`. Purple dot = working; a chat that stopped moving for 10 minutes counts as idle (Esc tells nobody). Click → jumps to its iTerm tab. Hold **⌥** for its actions: jump to tab, open project folder, copy chat id, stop this session.
+* **Usage** — rings for the current-session, weekly and Fable weekly limits, with reset times (Central European time), and when you hit the session limit at this pace. With no session open the last known numbers stay, greyed out.
+* **New cld in… / New ocd in…** — projects with a Builder API toml first, then recent ones, each with its chat count. **Click** a project → its last chat (`cld -c`). **Hover** → (opens to the left) its folder, Last chat, New chat, and its 10 newest chats by title (the `cld -cc` list). Side panels (`-a`) only for projects with a toml.
+* **Never sleep while LLM-Docker works** (on by default) — keeps the Mac awake only while a Claude or OpenCode session is busy; the screen may still turn off. A closed MacBook lid still sleeps.
+* **Turn off llm-docker…** — the bedtime button: every session stops normally (chats and the OpenCode database saved, so `cld -c` picks up tomorrow) and their tabs close. Docker Desktop keeps running.
+* **Restore all sessions** — shows up after a Turn off: reopens every cld/ocd tab in the same windows (position, size, tab order), each in its own chat, side panels where they were. Plain shell tabs aren't saved.
+* **Menu-bar icon** — red while Docker is down, a session is near its memory cap, Docker is near its memory or disk limit; blinking red when the current-session usage limit passes 90 %. Hover it for the reason.
+
+### ⚙️ Settings
+
+Menu → **Settings…** (`Cmd+,`): General (start at login, never sleep, refresh speed), Shortcuts, Tab colors, Alerts (sounds, timings, which alerts, warning thresholds, muted projects) and every `llm-docker.conf` option as switches and fields. Each option says whether it applies at the next start or needs an image rebuild; after a rebuild-only change a **Rebuild image** button opens a tab running `cld --build`.
+
+### 🛠️ Install, signing, logs
+
+* **Install:** installer step 12 (needs Xcode Command Line Tools). The first capture asks for **Screen Recording** permission; the first tab jump asks to control iTerm (Automation).
+* **Signing:** step 12 lists the code-signing certificates in your keychain (or walks you through creating one) and saves the pick as `COMPANION_SIGN_ID` in `llm-docker.conf`. A fixed certificate keeps the Screen Recording permission across rebuilds; ad-hoc makes macOS re-ask every time.
+* **Logs:** `logs/companion.log` in this repo.
+* **How sessions report:** Claude hooks and the status line (`llm-state`, `llm-statusline`) and an OpenCode plugin write `~/.llm-docker/state/<container>.json`; the app reads it with `docker ps` / `docker stats`.
+
+### 🔔 Alerts
+
+The same app shows its own popups (not macOS Notification Center), top-right, one card per project and tab:
+
+| Alert | When | Card |
+|---|---|---|
+| Finished | Claude / OpenCode ends its turn (first line of the reply) | hides after 8s (Settings) |
+| Needs you | a permission prompt is waiting | stays, amber |
+| Job done / failed | a Builder API job or image build ran ≥ `ALERT_LONG_JOB_S` (30s) | hides / stays if failed |
+| Crashed | a cld/ocd container stopped with an error | stays |
+| Docker down | launch is stuck on Docker Desktop | stays, "Start Docker" button |
+| Memory / disk high | a session near its memory cap, Docker near its memory or disk limit | stays |
+
+* **Only when you're not looking:** if the alert's iTerm tab is in front, nothing shows. Opening that tab later clears its card.
+* **Click** a card → jumps to that exact iTerm tab. Menu-bar number = sessions waiting on you; the menu lists them.
+* **Menu → Alerts:** mute 1 hour / until tomorrow, a sound for "finished" and one for "needs you", test alert. Everything else is in Settings → Alerts.
+* macOS asks once to let the app control iTerm (Automation) — allow it.
+* How it works: writers append one JSON line to `~/.llm-docker/alerts/alerts.jsonl` (`llm-alert` in the container via Claude hooks + an OpenCode plugin; the launcher and Builder API on the Mac); the app follows that file.
+
+* **Builder API jobs** (llm-docker shard): `swift-check` (typecheck every file + run the tests in `src/companion/tests`), `companion-install` (rebuild into `/Applications`), `companion-restart`, `companion-status`, `companion-ps` (lists running copies). ⚠️ install + restart run container-written Swift on your Mac — only enable them if you trust the agent like your own shell.
 
 ## 🔌 Builder API (optional)
 
@@ -438,7 +518,7 @@ By default, the Claude in your container is a **brain in a jar**. It can read th
 
 The Builder API gives Claude **eyes, ears, and hands** on your Mac:
 
-- 👁️ **Eyes** — via `playwright-mcp` + Chromium it can navigate to `localhost:8080`, take screenshots, read the DOM, watch the network panel.
+- 👁️ **Eyes** — via `playwright-mcp` + Chromium it can navigate to `127.0.0.1:8080`, take screenshots, read the DOM, watch the network panel.
 - 👂 **Ears** — every `console.log`, `console.error`, and `window.onerror` from your dev app gets tunneled through `/log` straight into Claude's event stream. Claude *hears* the bug happen.
 - ✋ **Hands** — Puppeteer/Playwright via MCP lets it click, type, fill forms, drag elements. It can reproduce the bug the user described.
 - 🔨 **Toolchain** — `pytest`, `phpunit`, `npm run build`, `docker compose up`, `composer install`, anything you've declared as a job. One HTTP POST and it runs on your Mac with your tools — no need to install the universe inside the container.
@@ -469,6 +549,7 @@ The daemon lives in [src/builder-api/](src/builder-api/); full developer docs in
 * ✅ **Runtime control** — `/run`, `/stop`, `/status` for a long-lived `start_command` declared in config (no API-supplied args; `/run` always restarts). This is how Claude bounces your dev server when it changes a config file.
 * ✅ **Live streaming** — `/ws` WebSocket pushes log lines, events, and status heartbeats to every connected client. Multi-agent: 4 Claude windows can all watch the same daemon.
 * ✅ **Browser console tunnel** — `POST /log` + the `src/builder-api/browser.js` snippet forwards `console.*` and `window.onerror` from any page (your dev app, an admin panel, anything) straight into the live event stream. This is Claude's "ears."
+* ✅ **Docker control** (llm-docker shard) — `docker-ps`, `docker-images`, `docker-df`, `docker-stats`, `docker-logs`, `docker-start` / `docker-stop` / `docker-restart` (existing containers, by name), `image-build-claude` / `image-build-opencode`, `docker-prune-cache`. No `docker run` / `exec`: one volume flag would be root on the Mac.
 * ✅ **Agent tracking** — `X-Agent-ID` header tags each request; `/queue` history shows who did what. Useful when 4 Claude windows are arguing over the same project.
 
 ### 🔒 How it's locked down — defense in depth
@@ -551,7 +632,7 @@ Below are the seams that remain. Read them. If any of these scenarios feels unac
   - **Via MCP (preferred):** the agent inside the container calls `browser_navigate` + `browser_take_screenshot` directly. No Builder API job needed. Zero new attack surface; Chromium is sandboxed inside the container (cap_drop, no-new-privileges); reachable URLs include `host.docker.internal:<port>` for hitting host dev servers.
   - **Via docker exec job:** if you want queue/audit-trail integration, the host-side job is `command = "docker"`, `args = ["exec", "llm-docker", "<container-side-script>", "{params}"]`. RCE blast radius stays inside the container. The host daemon only ever execs `docker exec`; the actual browser work happens in the cage. **NEVER** put `command = "chromium"` or a host path to Chrome in a job. NEVER install Chrome on the Mac for screenshot jobs. The host-side browser binary is the regression we're closing.
 
-* 🚨 **Password leak via project file.** If you store `BUILDER_API_PASSWORD` in a project's `.env` or any file the container can read, the agent can authenticate against the API. **Keep it in `src/.env` of llm-docker** (which the container *can* read — yes, this is a known gap; if you don't trust the agent with the password, use `env-gorilla`/KeePassXC instead of `.env`).
+* 🚨 **Password leak via project file.** If you store `BUILDER_API_P4SS` in a project's `.env` or any file the container can read, the agent can authenticate against the API. **Keep it in `src/.env` of llm-docker** (which the container *can* read — yes, this is a known gap; if you don't trust the agent with the password, use `env-gorilla`/KeePassXC instead of `.env`).
 
 * 🚨 **Hot-reload race.** If you edit the host toml to *temporarily* add a dangerous job ("just one debug shell, I'll remove it after"), the agent has a ~1.5 s window of access. It only takes one POST. **Don't add dangerous jobs even temporarily; don't edit the toml live while paranoid Claude is running.**
 
@@ -563,7 +644,7 @@ Below are the seams that remain. Read them. If any of these scenarios feels unac
 2. **No `bash -c` jobs. No `eval` jobs. No "any arg" placeholders (`regex = ".*"`).** If you find yourself writing one, you've lost.
 3. **`command_hash`-pin any job whose binary lives inside a project tree.**
 4. **Prefer host-only command paths** (`/usr/local/bin/foo`, `/opt/...`) over project-relative ones (`vendor/bin/foo`, `scripts/...`) for sensitive jobs.
-5. **Keep `BUILDER_API_PASSWORD` out of any file the container can read.** Use env-gorilla / KeePassXC if you have them.
+5. **Keep `BUILDER_API_P4SS` out of any file the container can read.** Use env-gorilla / KeePassXC if you have them.
 6. **Treat dev-server runtime endpoints (`/run` `/stop`) as a "run my exact declared command, no args" interface.** That's all they are — no surprises.
 7. **For untrusted projects** (cloned from GitHub, doing security research, etc.) — **don't add a `[project.<name>]` block at all**, or add one with zero jobs and `runtime.enabled = false`. The cage works fine without Builder API; you just lose autonomous dev.
 8. **Read `CHANGELOG.md` for security advisories** before bumping versions.
@@ -585,4 +666,3 @@ Below are the seams that remain. Read them. If any of these scenarios feels unac
 * encrypt/decrypt ~/llm-docker
 * switch to `node` user in `/home/node`
 * HTTPS / TLS
-* **GIT (optional)**: Securely forward your Git credentials to the container

@@ -8,7 +8,7 @@ your own Python project with the autonomous-dev-loop already configured.
 ```
 python-example/
 ├── .mcp.json              ← MCP servers Claude/OpenCode will use
-├── .env.example           ← rename to .env, set BUILDER_API_PASSWORD
+├── .env.example           ← rename to .env, set BUILDER_API_P4SS
 ├── pyproject.toml         ← FastAPI + dev deps
 ├── src/python_example/
 │   └── main.py            ← FastAPI app — the "/run" runtime target
@@ -56,7 +56,7 @@ python-example/
 4. **Set the password** — same value as `[defaults].password` in your host toml:
    ```sh
    cp .env.example .env
-   $EDITOR .env       # set BUILDER_API_PASSWORD
+   $EDITOR .env       # set BUILDER_API_P4SS
    ```
 
 5. **Launch**:

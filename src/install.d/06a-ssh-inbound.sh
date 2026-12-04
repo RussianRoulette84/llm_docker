@@ -1,5 +1,5 @@
 # ── 6a. SSH inbound (macOS → container) ─────────────────────────────────────
-header_tui "6a/12  SSH inbound (optional)"
+header_tui "6a/13  SSH inbound (optional)"
 info "Public-key auth only. Enabling forces bridge networking (docker -p)."
 info "Lets you ${secondary_accent}ssh root@llm-docker${RESET} from your Mac into the container."
 

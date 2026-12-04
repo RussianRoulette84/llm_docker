@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- LaunchAgent template. install.d/12-companion.sh fills __APP_BIN__ and
+     writes it to ~/Library/LaunchAgents so the app starts at login.
+     KeepAlive restarts it after a crash, but a normal "Quit" stays quit. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.llm-docker.companion</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__APP_BIN__</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+</dict>
+</plist>

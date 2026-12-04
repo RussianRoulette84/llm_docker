@@ -1,5 +1,5 @@
 # ── 6b. SSH outbound (container → your servers) ─────────────────────────────
-header_tui "6b/12  SSH outbound (optional)"
+header_tui "6b/13  SSH outbound (optional)"
 info "Lets ${secondary_accent}ssh <hostname>${RESET} from inside the container reach your remote servers."
 info "Uses an in-container ssh-agent — private keys live in memory, never on disk."
 
@@ -10,7 +10,7 @@ info "Uses an in-container ssh-agent — private keys live in memory, never on d
 # 03-env.sh already set GORILLA_ENABLED in this shell — no need to re-read the file.
 _OUT_IS_VAULT="${GORILLA_ENABLED:-false}"
 
-ask_yes_no_tui "Enable outbound SSH?" "n" OUT_CHOICE 1 0
+ask_yes_no_tui "Enable outbound SSH?" "y" OUT_CHOICE 1 0
 
 if [[ ! "$OUT_CHOICE" =~ ^[Yy] ]]; then
     success "Outbound SSH skipped — you can re-run install.sh later to add it"

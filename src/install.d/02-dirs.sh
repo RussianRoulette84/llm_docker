@@ -1,5 +1,5 @@
 # ── 2. Data directories ─────────────────────────────────────────────────────
-header_tui "2/12  Creating data directories"
+header_tui "2/13  Creating data directories"
 if [ -d "$HOME/.llm-docker" ] && [ -n "$(ls -A "$HOME/.llm-docker" 2>/dev/null)" ]; then
     info "~/.llm-docker already exists (sessions, auth, SSH keys may live there)."
     ask_yes_no_tui "Wipe and recreate? (No = merge — keep existing files)" "n" WIPE_DIRS 1 0

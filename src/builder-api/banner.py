@@ -7,87 +7,36 @@ Wired in two places:
   2. AppContext subscribes `event_line` to the EventStore so every
      append() surfaces as a colored one-liner on stderr.
 
-Layout target: a tall-narrow side pane (~75 cols wide). The boot box is
-hard-pinned to BOX_WIDTH so the look stays consistent regardless of pane
-width; jobs + events flow into whatever extra width is available when
-the user resizes the pane wider.
+Layout target: the ~62-column side pane. Boxes are open on the right and
+hug their content, so a resize never tears them; jobs + events flow into
+whatever width the pane has.
 """
 
 from __future__ import annotations
 
-import os
-import re
 import sys
 import time
-
-# Hard-pinned visual width of the boot box. Matches one full top edge:
-#   "  ◆ ──── ... ────╮"  →  2 + 2 + 56 + 1 = 61 cells.
-# Pane is rendered narrower if the terminal is genuinely smaller than this.
-BOX_WIDTH = 61
 
 # Event rows are NOT column-aligned (no tabulation — the pane is narrow, every
 # cell counts): "HH:MM:SS <emoji> subject message", single-spaced, message
 # truncated to whatever width is left so the row never wraps.
 
-_ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+from term import (  # noqa: E402,F401 — pane plumbing, re-exported for cld-verbose
+    CLEAR_ALL, HIDE_CURSOR, OUT_LOCK, SHOW_CURSOR, _ANSI_RE, _term_cols, _term_lines,
+    _visible_len, clip, on_resize,
+)
 
 
-def _term_cols(default: int = 80) -> int:
-    """Best-effort terminal width. Reads stderr's tty; falls back to
-    $COLUMNS, then to `default`. Never raises."""
-    for fd in (sys.stderr, sys.stdout):
-        try:
-            return os.get_terminal_size(fd.fileno()).columns
-        except (OSError, AttributeError, ValueError):
-            continue
-    try:
-        return int(os.environ.get("COLUMNS", default))
-    except ValueError:
-        return default
-
-
-def _term_lines(default: int = 24) -> int:
-    """Best-effort terminal height. Reads stderr's tty; falls back to
-    $LINES, then to `default`. Never raises."""
-    for fd in (sys.stderr, sys.stdout):
-        try:
-            return os.get_terminal_size(fd.fileno()).lines
-        except (OSError, AttributeError, ValueError):
-            continue
-    try:
-        return int(os.environ.get("LINES", default))
-    except ValueError:
-        return default
-
-
-def _visible_len(s: str) -> int:
-    return len(_ANSI_RE.sub("", s))
-
-
-# 256-color palette — mirrors lib/ywizz/theme.sh (blues → light-purple →
-# purple → pink). No gray, no dark green: the theme is purple-accent + blue.
-C1 = "\033[38;5;33m"    # blue
-C2 = "\033[38;5;39m"    # blue
-C3 = "\033[38;5;45m"    # cyan
-C4 = "\033[38;5;81m"    # light cyan
-C5 = "\033[38;5;117m"   # sky blue
-C6 = "\033[38;5;147m"   # light purple
-C7 = "\033[38;5;177m"   # purple — primary accent (frame, header glyphs)
-C8 = "\033[38;5;213m"   # pink — project name highlight
-C9 = "\033[38;5;201m"   # magenta
-ORANGE = "\033[38;5;208m"
-GREEN  = "\033[38;5;82m"    # bright — reserved for success status only
-RED    = "\033[38;5;196m"
-YELLOW = "\033[38;5;220m"
-GREY   = "\033[38;5;103m"   # muted slate-purple — replaces gray (theme has none)
-DIM    = "\033[2m"
-BOLD   = "\033[1m"
-RST    = "\033[0m"
+from palette import (  # noqa: E402,F401 — re-exported for cld-verbose
+    BOLD, C1, C2, C3, C4, C5, C6, C7, C8, C9, DIM, GREEN, GREY, ORANGE, RED, RST, YELLOW,
+)
+from job_families import _classify, _family_emoji, _render_jobs  # noqa: E402,F401
 
 
 def title_bar(text: str, bg: str, fg: str = "16") -> str:
     """Full-width panel title chip: bold `fg`-on-`bg` label with the background
     filled to the pane edge (\\033[K). bg/fg are 256-color indices (strings)."""
+    text = clip(text, max(1, _term_cols() - 2))
     return f"\033[48;5;{bg}m\033[38;5;{fg}m{BOLD} {text} \033[K{RST}\n"
 
 # LLM stacked over DOCKER. Always rendered the same shape — narrow pane
@@ -103,169 +52,16 @@ _ASCII_LINES = [
 
 
 def _frame(lines, color):
-    """ywizz-style box pinned to BOX_WIDTH. Top has a diamond + right
-    corner; bottom is dashes flowing into a right corner only (no left
-    connector, by design — leaves the box visually open on the left)."""
-    width = min(_term_cols(), BOX_WIDTH)
-    dashes = width - 3                       # "◆ " (2) + dashes + "╮" (1) = width
-    content_w = width - 3                    # "│ " (2) + content + "│" (1) = width
-    out = []
-    out.append(f"{color}◆ {'─' * dashes}╮{RST}\n")
+    """ywizz-style box with an OPEN right side: top and bottom rules hug the
+    longest line (capped at the pane width), content lines get a left bar
+    only. Nothing sits on the right edge, so a resize can't tear the box."""
+    cols = _term_cols()
+    lines = [clip(ln, max(1, cols - 2)) for ln in lines]
+    width = min(cols, max((_visible_len(ln) for ln in lines), default=0) + 4)
+    out = [f"{color}◆ {'─' * max(1, width - 3)}╮{RST}\n"]
     for line in lines:
-        pad = max(0, content_w - _visible_len(line))
-        out.append(f"{color}│{RST} {line}{' ' * pad}{color}│{RST}\n")
-    out.append(f"{color}{'─' * (width - 1)}╯{RST}\n")
-    return "".join(out)
-
-
-# ── job classification ─────────────────────────────────────────────────
-# Curated family map: maps either an exact job name or a "<prefix>-..."
-# left-side to a (family-label, color) pair. First match wins.
-#
-# Order matters only in that EXACT match beats prefix match. The render
-# order of families is: verbs first, then whatever-came-up next in the
-# job list (preserves the host config's intent).
-_EXACT_FAMILY = {
-    # verb dispatchers (declared in [verb.*])
-    "up":       ("verbs",  C7),
-    "down":     ("verbs",  C7),
-    "restart":  ("verbs",  C7),
-    "build":    ("verbs",  C7),
-    "lint":     ("verbs",  C7),
-    "test":     ("verbs",  C7),
-    "logs":     ("verbs",  C7),
-    "status":   ("verbs",  C7),
-    "deploy":   ("verbs",  C7),
-    "tree":     ("util",   C4),
-    # PHP single-word tools
-    "pint":     ("php",    C8),
-    "phpstan":  ("php",    C8),
-    "psalm":    ("php",    C8),
-    "phpcs":    ("php",    C8),
-}
-
-_PREFIX_FAMILY = {
-    "git":      ("git",    C3),
-    "pytest":   ("python", C5),
-    "ruff":     ("python", C5),
-    "mypy":     ("python", C5),
-    "pip":      ("python", C5),
-    "phpunit":  ("php",    C8),
-    "composer": ("php",    C8),
-    "artisan":  ("php",    C8),
-    "pint":     ("php",    C8),
-    "phpstan":  ("php",    C8),
-    "npm":      ("node",   C6),
-    "pnpm":     ("node",   C6),
-    "yarn":     ("node",   C6),
-    "node":     ("node",   C6),
-    "tsc":      ("node",   C6),
-    "jest":     ("node",   C6),
-    "vite":     ("node",   C6),
-    "eslint":   ("node",   C6),
-    "prettier": ("node",   C6),
-    "docker":   ("compose", ORANGE),
-    "compose":  ("compose", ORANGE),
-    "ios":      ("ios",    C8),
-    "android":  ("android", C5),
-    "angular":  ("angular", RED),
-    "pt":       ("e2e",    C4),
-    "db":       ("db",     C2),
-    "sa":       ("sa",     YELLOW),
-    # Code-quality + frontend ops — cool cyan family so it reads
-    # as "checks/lint/build" rather than runtime/network/data.
-    "lint":     ("lint",    C3),
-    "format":   ("format",  C4),
-    "preview":  ("preview", C6),
-    "build":    ("build",   C5),
-    # Test runners — orange, same as docker/compose, since their
-    # green/red verdict is the visual eye-catch, not the family color.
-    "e2e":      ("e2e",     ORANGE),
-    "playwright": ("e2e",   ORANGE),
-    "smoke":    ("test",    C4),
-    "test":     ("test",    C4),
-    # Database family — cool blue/cyan, distinct from `db-*` (C2).
-    "pg":       ("pg",      C1),
-    "mysql":    ("mysql",   C1),
-    "redis":    ("redis",   RED),
-    # Python/Django web framework — distinct cyan from pure python.
-    "django":   ("django",  C6),
-    # iOS / macOS toolchain — pink, same family as `ios`.
-    "xcode":    ("xcode",   C8),
-    "swift":    ("xcode",   C8),
-    "pod":      ("xcode",   C8),
-    # Long-lived sidecars / launchd-managed services.
-    "lounge":   ("lounge",  YELLOW),
-    "livekit":  ("livekit", C7),
-    "uvicorn":  ("api",     C5),
-    # Deploy / fab / envoy — pink so deploys jump out.
-    "deploy":   ("deploy",  C8),
-    "envoy":    ("deploy",  C8),
-    "fab":      ("deploy",  C8),
-    # Syntax checkers — own family, purple so it's visually distinct
-    # from python (C5) and lint (C3) which sit adjacent in the list.
-    "syntax":   ("syntax",  C7),
-}
-
-
-def _classify(name: str):
-    hit = _EXACT_FAMILY.get(name)
-    if hit:
-        return hit
-    pfx = name.split("-", 1)[0]
-    hit = _PREFIX_FAMILY.get(pfx)
-    if hit:
-        return hit
-    return (pfx if "-" in name else "misc", GREY)
-
-
-def _render_jobs(names, cols: int) -> str:
-    """Group jobs by family; print each family on its own indented row,
-    family label colored, jobs in same color. Verbs section first; other
-    families in first-seen order. Long family rows wrap at terminal width
-    (not BOX_WIDTH) so a wider pane shows more per line."""
-    groups: dict[str, list[str]] = {}
-    colors: dict[str, str] = {}
-    order: list[str] = []
-    for n in names:
-        fam, col = _classify(n)
-        if fam not in groups:
-            groups[fam] = []
-            colors[fam] = col
-            order.append(fam)
-        groups[fam].append(n)
-
-    if "verbs" in order:
-        order.remove("verbs")
-        order.insert(0, "verbs")
-
-    label_w = max((len(f) for f in order), default=4)
-    label_w = max(label_w, 6)
-    indent = ""
-    sep = "  "
-    avail = max(40, cols) - len(indent) - label_w - 2
-
-    out = []
-    for fam in order:
-        col = colors[fam]
-        label = f"{col}{_family_emoji(fam)} {fam:<{label_w}}{RST}"
-        line = ""
-        width_used = 0
-        for j in groups[fam]:
-            piece = f"{col}{j}{RST}"
-            need = len(j) + len(sep)
-            if line and width_used + need > avail:
-                out.append(f"{indent}{label}  {line.rstrip()}\n")
-                # Continuation label = emoji(2 cells) + space(1) + label_w.
-                # Prior version omitted the emoji-cell so wraps landed one
-                # column left of the first row's job list — this aligns them.
-                label = " " * (3 + label_w)
-                line = ""
-                width_used = 0
-            line += piece + sep
-            width_used += need
-        if line:
-            out.append(f"{indent}{label}  {line.rstrip()}\n")
+        out.append(f"{color}│{RST} {line}\n")
+    out.append(f"{color}{'─' * max(1, width - 1)}╯{RST}\n")
     return "".join(out)
 
 
@@ -273,9 +69,8 @@ def _render_jobs(names, cols: int) -> str:
 
 
 def show_banner(name: str, bind: str, port: int, jobs_names) -> None:
-    """Print the boot banner + status header to stderr. The box is
-    pinned to BOX_WIDTH (or the terminal width, whichever is smaller).
-    Jobs flow to the actual terminal width below the box."""
+    """Print the boot banner + status header to stderr. The box hugs its
+    content; jobs flow to the actual terminal width below it."""
     if isinstance(jobs_names, int):
         names: list[str] = []
     else:
@@ -286,13 +81,16 @@ def show_banner(name: str, bind: str, port: int, jobs_names) -> None:
     # Center the ASCII block on the current pane width (recomputed every
     # render / WINCH resize). Pad each line by the same amount so the art's
     # internal alignment (the "API" under "DOCKER") is preserved.
+    # The art is dropped (not wrapped) when the pane is narrower than it.
     palette = [C1, C2, C3, C5, C6, C7]
     block_w = max((len(ln) for ln in _ASCII_LINES), default=0)
     pad = " " * max(0, (cols - block_w) // 2)
     art = []
-    for i, line in enumerate(_ASCII_LINES):
-        c = palette[min(i, len(palette) - 1)]
-        art.append(f"{pad}{c}{line}{RST}\n")
+    if cols >= block_w + 2:
+        art.append("\n")
+        for i, line in enumerate(_ASCII_LINES):
+            c = palette[min(i, len(palette) - 1)]
+            art.append(f"{pad}{c}{line}{RST}\n")
 
     proj = f"{C8}{BOLD}{name}{RST}"
     listen = f"{C5}{bind}:{port}{RST}"
@@ -300,33 +98,21 @@ def show_banner(name: str, bind: str, port: int, jobs_names) -> None:
         f"{C7}■{RST} {proj} {C6}·{RST} {listen}",
     ]
 
-    sys.stderr.write(
-        title_bar(f"BUILDER-API · {name}", "177")
-        + "\n" + "".join(art) + _frame(status, C7)
-    )
-
+    text = title_bar(f"BUILDER-API · {name}", "177") + "".join(art) + _frame(status, C7)
     if names:
-        sys.stderr.write(_render_jobs(names, cols))
-    sys.stderr.flush()
+        text += _render_jobs(names, cols)
+    global _header_lines
+    _header_lines = text.count("\n")
+    with OUT_LOCK:
+        sys.stderr.write(HIDE_CURSOR + text)
+        sys.stderr.flush()
 
 
 # ── event tail ─────────────────────────────────────────────────────────
 
-# Event styling. JOB rows take their emoji + name-color from the job's
-# FAMILY (_classify) so the tail scans by category at a glance; the outcome
-# text is tinted by STATUS (done=green/failed=red) independently. System
-# rows get their own emoji here.
-_FAMILY_EMOJI = {
-    "verbs": "⚙️",  "util": "🧰",   "git": "🎸",     "python": "🐍",
-    "django": "🕸️", "php": "🐘",    "node": "🟢",    "angular": "🅰️",
-    "ios": "🍎",    "android": "🤖", "xcode": "🔨",   "compose": "🐳",
-    "db": "🫙",     "pg": "🗄️",     "mysql": "🐬",   "redis": "🪫",
-    "test": "🧪",   "e2e": "🎭",    "lint": "🥛",    "format": "🧹",
-    "build": "🏗️",  "preview": "🔥", "deploy": "🚀",  "lounge": "🛋️",
-    "livekit": "🎥", "api": "🔌",    "sa": "🧩",
-}
-_FAMILY_EMOJI_DEFAULT = "📦"
-
+# Event styling: JOB rows take their emoji + name color from the job's family
+# (job_families); the outcome text is tinted by status. System rows get
+# their own emoji here.
 _SYS_STYLE = {  # system event type → (color, emoji)
     "server_started":       (GREEN,  "🟢"),
     "config_reloaded":      (C7,     "♻️"),
@@ -335,10 +121,6 @@ _SYS_STYLE = {  # system event type → (color, emoji)
     "runtime_exited":       (RED,    "🟥"),
 }
 _LOG_EMOJI = {"error": "‼️", "warning": "⚠️", "warn": "⚠️", "info": "ℹ️", "debug": "🔍"}
-
-
-def _family_emoji(family: str) -> str:
-    return _FAMILY_EMOJI.get(family, _FAMILY_EMOJI_DEFAULT)
 
 
 def _status_color(rec: dict) -> str:
@@ -375,9 +157,9 @@ def format_event_row(hms: str, color: str, glyph: str, typ: str, msg: str,
 # terminal; shrinks to fit when the pane is smaller (guarantees at least 1
 # slot). Redraws in place via ANSI cursor-up + clear-to-end each event.
 _EVENT_MAX_CAP = 5
-# Rows reserved for the banner header above the event tail. Conservative
-# estimate — the actual header height varies with pane state (jobs list wrap).
-_HEADER_LINES = 10
+# Rows the banner actually took (set by show_banner), so the event tail
+# fills exactly the space left below it.
+_header_lines = 10
 _recent_events: list[str] = []
 _prev_rendered = 0
 
@@ -385,7 +167,7 @@ _prev_rendered = 0
 def _event_max() -> int:
     """Cap the event ring to what fits under the header. Recomputed on
     every event so terminal resize is picked up without a SIGWINCH handler."""
-    return max(1, min(_EVENT_MAX_CAP, _term_lines() - _HEADER_LINES))
+    return max(1, min(_EVENT_MAX_CAP, _term_lines() - _header_lines - 1))
 
 
 def reset_event_tail() -> None:
@@ -425,18 +207,19 @@ def event_line(record: dict) -> None:
     row = format_event_row(hms, color, glyph, subject, msg, msg_color)
 
     global _prev_rendered
-    _recent_events.append(row)
-    _max = _event_max()
-    while len(_recent_events) > _max:
-        _recent_events.pop(0)
-    # ANSI: move cursor up `_prev_rendered` lines then clear from cursor to
-    # end of screen. The whole 5-line region is rewritten every time.
-    if _prev_rendered > 0:
-        sys.stderr.write(f"\033[{_prev_rendered}A\033[J")
-    for r in _recent_events:
-        sys.stderr.write(r)
-    _prev_rendered = len(_recent_events)
-    sys.stderr.flush()
+    with OUT_LOCK:
+        _recent_events.append(row)
+        _max = _event_max()
+        while len(_recent_events) > _max:
+            _recent_events.pop(0)
+        # ANSI: move cursor up `_prev_rendered` lines then clear from cursor
+        # to end of screen. The whole tail region is rewritten every time.
+        if _prev_rendered > 0:
+            sys.stderr.write(f"\033[{_prev_rendered}A\033[J")
+        for r in _recent_events:
+            sys.stderr.write(r)
+        _prev_rendered = len(_recent_events)
+        sys.stderr.flush()
 
 
 def _trailing_value(rec: dict) -> str:

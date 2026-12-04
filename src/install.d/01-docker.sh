@@ -1,5 +1,5 @@
 # ── 1. Docker ────────────────────────────────────────────────────────────────
-header_tui "1/12  Checking Docker"
+header_tui "1/13  Checking Docker"
 if ! command -v docker >/dev/null 2>&1; then
     _log INSTALL ERROR "Docker is not installed. Install from https://www.docker.com/products/docker-desktop"
     error "Docker is not installed. See https://www.docker.com/products/docker-desktop"
@@ -25,7 +25,7 @@ success "Docker is ready"
 # single window), but strongly recommended on macOS. The link is an OSC-8
 # hyperlink with the raw URL as visible text, so it's clickable in iTerm and
 # Cmd-clickable in Terminal.app either way.
-if [[ "$OSTYPE" == "darwin"* ]] && [ ! -d "/Applications/iTerm.app" ]; then
+if [[ "$OSTYPE" == "darwin"* ]] && ! _iterm_installed; then
     _itm_url="https://iterm2.com/downloads.html"
     warn "iTerm2 not found — recommended for the live builder-api + cld-status panels (cld -a)."
     printf '%b  %b[INFO]%b Get it free: \033]8;;%s\033\\%s\033]8;;\033\\\n' \

@@ -15,7 +15,6 @@ if str(_BUILDER_API) not in sys.path:
 
 MINIMAL_TOML = """\
 [defaults]
-password = "test-p4ss"
 
 [project.testproj]
 port = 16666
@@ -37,7 +36,7 @@ def fixture_config_no_port(tmp_path):
     """A TOML with a [project.foo] block missing the required `port` field."""
     p = tmp_path / "builder-api.toml"
     p.write_text(
-        "[defaults]\npassword = \"x\"\n\n"
+        "[defaults]\n\n"
         "[project.foo]\nroot = \"/tmp\"\nlanguages = []\n"
     )
     return p

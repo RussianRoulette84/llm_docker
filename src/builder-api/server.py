@@ -86,55 +86,27 @@ def main() -> int:
         # were spawned with `start_new_session=True` so they're in their
         # own process group and survive briefly until docker compose / make
         # / etc. finish naturally.
-        sys.stderr.write(f"\n[builder-api] received signal {signum}, exiting.\n")
+        sys.stderr.write(f"{_banner.SHOW_CURSOR}\n[builder-api] received signal {signum}, exiting.\n")
         os._exit(0)
 
     signal.signal(signal.SIGINT, _graceful_exit)
     signal.signal(signal.SIGTERM, _graceful_exit)
 
-    # Re-render the banner + recent event history when the iTerm pane is
-    # resized. iTerm/Terminal deliver SIGWINCH to the foreground process
-    # when columns/rows change; without a handler the boot banner stays
-    # at the old width while the new event tail wraps at the new width
-    # — visually inconsistent. We clear the screen, reprint the banner
-    # at the new size, then REPLAY the last ~40 events through
-    # banner.event_line so the user keeps their scroll history instead
-    # of seeing a blank pane.
-    def _winch_handler(_signum, _frame):  # type: ignore[no-untyped-def]
-        try:
-            sys.stderr.write("\033[2J\033[H")
-            _banner.show_banner(
-                cfg.name, cfg.bind, cfg.port, list(cfg.jobs.keys())
-            )
-            # Fixed 5-slot event tail: clear the ring + cursor-tracking so
-            # the next event_line starts a fresh region below the reprinted
-            # banner (otherwise it would cursor-up into the banner).
-            _banner._recent_events.clear()
-            _banner.reset_event_tail()
-            try:
-                recent = app.events.query(n=40)
-                for ev in recent.get("events") or []:
-                    # Skip server_started — the banner above already
-                    # represents the same "we're up" signal, and we
-                    # don't want a stale-looking duplicate.
-                    if ev.get("type") == "server_started":
-                        continue
-                    _banner.event_line(ev)
-            except Exception:
-                pass
-        except Exception:
-            # Signal handlers must NEVER raise — the user just resized
-            # their pane, the daemon must not die for it. Silently absorb
-            # any write/encoding failure.
-            pass
+    # Pane resized → wipe screen + scrollback and redraw the banner at the
+    # new size, then replay recent events so the tail survives. Debounced and
+    # run off the signal handler (see banner.on_resize).
+    def _redraw() -> None:
+        sys.stderr.write(_banner.CLEAR_ALL)
+        _banner.show_banner(cfg.name, cfg.bind, cfg.port, list(cfg.jobs.keys()))
+        _banner._recent_events.clear()
+        _banner.reset_event_tail()
+        recent = app.events.query(n=40)
+        for ev in recent.get("events") or []:
+            # server_started is what the banner itself already says.
+            if ev.get("type") != "server_started":
+                _banner.event_line(ev)
 
-    try:
-        signal.signal(signal.SIGWINCH, _winch_handler)
-    except (AttributeError, ValueError):
-        # SIGWINCH doesn't exist on Windows, and signal.signal in a
-        # non-main thread raises ValueError. We're in main, but the
-        # belt-and-suspenders absorbs both cases for portability.
-        pass
+    _banner.on_resize(_redraw)
 
     try:
         server = ThreadingHTTPServer((cfg.bind, cfg.port), BuilderHandler)

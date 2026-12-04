@@ -54,3 +54,138 @@ description = "Byte-compile a builder-api Python file (catches syntax errors)"
 regex       = "^src/builder-api/(server|config|build_queue|jobs|hot_reload|banner|events|logs|runtime|security|ws|client)\\.py$"
 required    = true
 description = "Path to a builder-api .py file under src/"
+
+
+
+# ── screenshot companion app (src/companion) ──────────────────────────
+# ⚠️ companion-install + companion-restart compile and RUN container-written
+# Swift on the Mac as Yaro — approved on purpose for this app's dev loop.
+
+[project.llm-docker.logs]
+companion = "logs/companion.log"
+
+# Typecheck + tests: pinned script, builds the tests into a temp folder and runs
+# them (same trust as companion-install: container-written Swift runs on the Mac).
+[project.llm-docker.jobs.swift-check]
+command      = "/bin/bash"
+args         = ["src/companion/check.sh"]
+command_hash = { path = "src/companion/check.sh", sha256 = "sha256:58632d509674da8257f33d4ed799d6463b763709e3db0d628cffde8080922aa4" }
+timeout_s    = 300
+description  = "Typecheck every companion Swift file, then build + run its tests (temp folder, installs nothing)"
+
+# Rebuilds /Applications/LLM Docker Companion.app. Re-pin the hash after any build.sh edit.
+[project.llm-docker.jobs.companion-install]
+command      = "/bin/bash"
+args         = ["src/companion/build.sh"]
+command_hash = { path = "src/companion/build.sh", sha256 = "sha256:564e0d4a44cc36e7437f1da5e1a0b9b6c395a4f1a2eafa0e8bd00b79c8e4310b" }
+timeout_s    = 300
+description  = "Compile + bundle + sign the companion app into /Applications"
+
+[project.llm-docker.jobs.companion-restart]
+command     = "/bin/launchctl"
+args        = ["kickstart", "-k", "gui/501/com.llm-docker.companion"]
+timeout_s   = 15
+description = "Restart the companion app's login item (picks up a fresh build)"
+
+[project.llm-docker.jobs.companion-status]
+command     = "/bin/launchctl"
+args        = ["list", "com.llm-docker.companion"]
+timeout_s   = 10
+description = "Companion login item: PID + last exit status"
+
+[project.llm-docker.jobs.companion-ps]
+command     = "/usr/bin/pgrep"
+args        = ["-fl", "LLMDockerCompanion"]
+timeout_s   = 10
+description = "List every running companion copy (must be exactly one)"
+
+
+# ── Docker on the Mac (approved by Yaro) ──────────────────────────────
+# Read-only views, start/stop/restart of containers that already exist, our
+# own image builds and build-cache cleanup. Deliberately NO `docker run` /
+# `create` / `exec` / volume flags: one `-v /:/host` would be root on the Mac.
+# A container name is letters, digits, dot, dash and underscore only.
+
+[project.llm-docker.jobs.docker-ps]
+command     = "docker"
+args        = ["ps", "-a", "--size", "--format", "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Size}}"]
+timeout_s   = 30
+description = "Every container: name, image, status, disk size"
+
+[project.llm-docker.jobs.docker-images]
+command     = "docker"
+args        = ["images", "--format", "table {{.Repository}}:{{.Tag}}\t{{.Size}}\t{{.CreatedSince}}"]
+timeout_s   = 30
+description = "Every image with size and age"
+
+[project.llm-docker.jobs.docker-df]
+command     = "docker"
+args        = ["system", "df"]
+timeout_s   = 60
+description = "Docker disk use: images, containers, volumes, build cache"
+
+[project.llm-docker.jobs.docker-stats]
+command     = "docker"
+args        = ["stats", "--no-stream", "--format", "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.PIDs}}"]
+timeout_s   = 30
+description = "Live CPU / RAM of running containers (one snapshot)"
+
+[project.llm-docker.jobs.docker-logs]
+command     = "docker"
+args        = ["logs", "--tail", "200", "{container}"]
+timeout_s   = 30
+description = "Last 200 log lines of one container"
+[project.llm-docker.jobs.docker-logs.placeholders.container]
+regex       = "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+required    = true
+description = "Container name (see docker-ps)"
+
+[project.llm-docker.jobs.docker-start]
+command     = "docker"
+args        = ["start", "{container}"]
+timeout_s   = 60
+description = "Start an existing, stopped container"
+[project.llm-docker.jobs.docker-start.placeholders.container]
+regex       = "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+required    = true
+description = "Container name (see docker-ps)"
+
+[project.llm-docker.jobs.docker-stop]
+command     = "docker"
+args        = ["stop", "{container}"]
+timeout_s   = 60
+description = "Stop a running container"
+[project.llm-docker.jobs.docker-stop.placeholders.container]
+regex       = "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+required    = true
+description = "Container name (see docker-ps)"
+
+[project.llm-docker.jobs.docker-restart]
+command     = "docker"
+args        = ["restart", "{container}"]
+timeout_s   = 90
+description = "Restart a container"
+[project.llm-docker.jobs.docker-restart.placeholders.container]
+regex       = "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+required    = true
+description = "Container name (see docker-ps)"
+
+# Our own images, from this repo's Dockerfile. Build steps run inside
+# Docker's isolated builder, never on the Mac itself.
+[project.llm-docker.jobs.image-build-claude]
+command     = "docker"
+args        = ["build", "--provenance=false", "--sbom=false", "--build-arg", "TOOL=claude", "-t", "llm-docker-claude:latest", "src"]
+timeout_s   = 3600
+description = "Rebuild llm-docker-claude:latest (uses the build cache)"
+
+[project.llm-docker.jobs.image-build-opencode]
+command     = "docker"
+args        = ["build", "--provenance=false", "--sbom=false", "--build-arg", "TOOL=opencode", "-t", "llm-docker-opencode:latest", "src"]
+timeout_s   = 3600
+description = "Rebuild llm-docker-opencode:latest (uses the build cache)"
+
+[project.llm-docker.jobs.docker-prune-cache]
+command     = "docker"
+args        = ["builder", "prune", "-f"]
+timeout_s   = 600
+description = "Delete Docker's build cache (never images or containers)"

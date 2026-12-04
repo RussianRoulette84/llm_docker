@@ -1,5 +1,5 @@
 # ── 11. Link cld / ocd ──────────────────────────────────────────────────────
-header_tui "11/12  Linking cld + ocd to /usr/local/bin"
+header_tui "11/13  Linking cld + ocd to /usr/local/bin"
 NEED_SUDO=false
 [ ! -w /usr/local/bin ] && NEED_SUDO=true
 
@@ -28,6 +28,4 @@ link_cmd() {
 link_cmd cld
 link_cmd ocd
 
-# The SSH smoke test is no longer a separate prompt — it runs inside the
-# post-install health check below (install_test.sh) when SSH is enabled.
 

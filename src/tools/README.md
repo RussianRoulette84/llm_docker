@@ -44,7 +44,7 @@ Or curl-pipe from raw GitHub (no clone needed):
 
 ```
 PUBKEY="ssh-ed25519 AAAA... llmdocker@my-mac"
-curl -fsSL https://raw.githubusercontent.com/RussianRoulette84/llm-docker/master/src/tools/provision-llmdocker.sh \
+curl -fsSL https://raw.githubusercontent.com/yaro-slav-it/llm-docker/master/src/tools/provision-llmdocker.sh \
   | ssh admin@server.example.com "bash -s -- --pubkey '$PUBKEY'"
 ```
 

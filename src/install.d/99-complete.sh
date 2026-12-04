@@ -28,7 +28,7 @@ if [ "${GORILLA_ENABLED:-false}" = true ]; then
     # or wandering eye doesn't leak secrets. The unmasked block goes to the
     # clipboard only if the user says YES to the next prompt.
     # SSH keys go LAST because they're long base64 blobs that dominate the view.
-    # `_mask_secret_display` + `_copy_to_clipboard` live in src/setup/{mask,clipboard}.sh.
+    # `_mask_secret` + `_copy_to_clipboard` live in src/setup/{mask,clipboard}.sh.
 
     _paste_lines=()
     printf "  ${DIM}┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄ .env block (masked preview) ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄${RESET}\n"
@@ -42,14 +42,15 @@ if [ "${GORILLA_ENABLED:-false}" = true ]; then
         LLM_D0CKER_SHH_SRV_RS4_PVYT_B64     LLM_D0CKER_SHH_SRV_RS4_PBLK_B64 \
         LLM_D0CKER_SHH_SRV_ECDS4_PVYT_B64   LLM_D0CKER_SHH_SRV_ECDS4_PBLK_B64 \
         LLMD0CKER_SHH_3D25519_PVYT_B64      LLMD0CKER_SHH_3D25519_PBLK_B64 \
-        PS4_SHH_3D25519_PVYT_B64            PS4_SHH_3D25519_PBLK_B64 \
         LLM_D0CKER_SHH_CFG_B64; do
-        _v="$(_read_env_var "$_k" "$SCRIPT_DIR/.env")"
+        # New value typed in this run (memory) wins, else the vault-injected one.
+        _pending="_VAULT_VAL_$_k"
+        _v="${!_pending:-${!_k:-}}"
         [ -z "$_v" ] && continue
-        printf "  ${C2}%s=%s${RESET}\n" "$_k" "$(_mask_secret_display "$_v")"
+        printf "  ${C2}%s=%s${RESET}\n" "$_k" "$(_mask_secret "$_v")"
         _paste_lines+=("$_k=$_v")
     done
-    unset _k _v
+    unset _k _v _pending
     printf "  ${DIM}┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄${RESET}\n\n"
 
     ask_yes_no_tui "Copy the ACTUAL creds to clipboard now?" "y" COPY_CREDS 1 0
@@ -58,24 +59,23 @@ if [ "${GORILLA_ENABLED:-false}" = true ]; then
         if _copy_to_clipboard "$_paste_body"; then
             success "Copied to clipboard — paste into the vault ONLY. Don't paste into chat, screen recordings, or other terminals."
         else
-            warn "No clipboard tool found (pbcopy / xclip / wl-copy). Secrets stay in ${secondary_accent}$SCRIPT_DIR/.env${RESET} — read with ${secondary_accent}cat${RESET}."
+            warn "No clipboard tool found (pbcopy / xclip / wl-copy). Nothing is saved to disk — re-run the installer to see the block again."
         fi
         unset _paste_body
     else
-        info "Skipped clipboard. Secrets stay in ${secondary_accent}$SCRIPT_DIR/.env${RESET} — read with ${secondary_accent}cat${RESET} when ready."
+        info "Skipped clipboard. Nothing is saved to disk — re-run the installer to see the block again."
     fi
     unset _paste_lines COPY_CREDS
 
     warn "Keep this terminal until you've pasted the block — it isn't stored anywhere else."
     printf "\n"
 
-    # Post-install mode audit — warn if .env is world-readable (holds base64 keys).
+    # Vault mode keeps secrets off disk — a leftover .env (older install, plain
+    # mode before) would sit there in plaintext. Wiped outright, not trashed, so
+    # no plaintext copy survives in the Trash either. Intentional /bin/rm.
     if [ -f "$SCRIPT_DIR/.env" ]; then
-        _mode="$(stat -c '%a' "$SCRIPT_DIR/.env" 2>/dev/null || stat -f '%OLp' "$SCRIPT_DIR/.env" 2>/dev/null)"
-        if [ -n "$_mode" ] && [ "$_mode" != "600" ]; then
-            warn ".env has mode ${_mode} (should be 600). Fix: ${secondary_accent}chmod 600 $SCRIPT_DIR/.env${RESET}"
-        fi
-        unset _mode
+        /bin/rm -f "$SCRIPT_DIR/.env"
+        success "Vault mode — wiped the leftover plaintext .env"
     fi
 
     # If the outbound SSH step wrote a config template, remind the vault user to
@@ -97,10 +97,10 @@ if [ "${GORILLA_ENABLED:-false}" = true ]; then
         ask_yes_no_tui "Install s3c-gorilla now? (downloads + runs its installer, needs sudo once)" "y" RUN_GORILLA 0 1
         if [[ "$RUN_GORILLA" =~ ^[Yy] ]]; then
             info "Launching the s3c-gorilla installer (its own wizard takes over)…"
-            bash <(curl -fsSL "https://raw.githubusercontent.com/RussianRoulette84/s3c-gorilla/${_S3C_GORILLA_REF}/src/install.sh") \
+            bash <(curl -fsSL "https://raw.githubusercontent.com/yaro-slav-it/s3c-gorilla/${_S3C_GORILLA_REF}/src/install.sh") \
                 || warn "s3c-gorilla installer reported a failure — install it manually, then relaunch cld."
         else
-            info "Skipped. Install later: ${secondary_accent}bash <(curl -fsSL https://raw.githubusercontent.com/RussianRoulette84/s3c-gorilla/${_S3C_GORILLA_REF}/src/install.sh)${RESET}"
+            info "Skipped. Install later: ${secondary_accent}bash <(curl -fsSL https://raw.githubusercontent.com/yaro-slav-it/s3c-gorilla/${_S3C_GORILLA_REF}/src/install.sh)${RESET}"
         fi
     else
         success "env-gorilla already installed — you're set once the vault entry is populated."
@@ -172,7 +172,7 @@ printf "\n"
 # Clickable guide for wiring a project to the Builder API (+ s3c-gorilla).
 # OSC-8 file:// hyperlink with the path as visible text — clickable in iTerm,
 # Cmd-clickable in Terminal.app; opens the markdown in the default handler.
-_guide="$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd)/docs/SETUP-PROJECT-API.md"
+_guide="$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd)/docs/SETUP_PROJECT_FOR_LLM-DOCKER-API.md"
 if [ -f "$_guide" ]; then
     printf "  ${C2}Builder API guide:${RESET}  set up a project (+ s3c-gorilla) →\n"
     printf '    \033]8;;file://%s\033\\%s\033]8;;\033\\\n' "$_guide" "$_guide"
@@ -180,7 +180,8 @@ if [ -f "$_guide" ]; then
 fi
 unset _guide
 
-if [ ! -f "$SCRIPT_DIR/.env" ] || ! grep -q "^_4NTHR0P1C_H4NDLE=" "$SCRIPT_DIR/.env" 2>/dev/null; then
+if [ "${GORILLA_ENABLED:-false}" != true ] \
+   && { [ ! -f "$SCRIPT_DIR/.env" ] || ! grep -q "^_4NTHR0P1C_H4NDLE=" "$SCRIPT_DIR/.env" 2>/dev/null; }; then
     warn "Don't forget to add your API keys to .env (or use 'cld' then '/login')"
     printf "\n"
 fi

@@ -199,3 +199,81 @@ _launch_tmux_team() {
     tmux select-pane -t "$_p0"
     tmux attach -t "$_sess"
 }
+
+# Auto-update the LAUNCHED tool's npm package when UPDATE_ON_START=true:
+# cld (TOOL=claude) updates claude-code only, ocd (TOOL=opencode) updates
+# opencode only. Skipped when internet is blocked (npm registry unreachable).
+# Throttled to once per CHECK_UPDATE_EVERY_X_DAYS days (src/llm-docker.conf,
+# default 7) via a per-tool marker in a host-persisted bind mount — timers
+# survive container restarts and the two tools never reset each other.
+# Override with UPDATE_FORCE=1 when you want to force a check immediately.
+_update_tool_on_start() {
+    [ "${UPDATE_ON_START:-false}" = "true" ] && [ "${INTERNET_ACCESS:-true}" = "true" ] || return 0
+    local _upd_pkg _upd_marker _upd_cmd _upd_baked _upd_last _upd_interval _upd_due _upd_age _upd_log _upd_ok
+    case "${TOOL:-opencode}" in
+        claude)
+            _upd_pkg="@anthropic-ai/claude-code@latest"
+            _upd_marker=/root/.claude/.last_update_check
+            _upd_cmd="cld"
+            ;;
+        opencode)
+            _upd_pkg="opencode-ai@latest"
+            _upd_marker=/root/.config/opencode/.last_update_check
+            _upd_cmd="ocd"
+            ;;
+        *)
+            _upd_pkg=""
+            _upd_marker=""
+            ;;
+    esac
+    [ -n "$_upd_pkg" ] || return 0
+    local _upd_name="${TOOL:-opencode}" _upd_new
+    boot_start update
+    # The npm global lives in the container's throwaway layer, so an update
+    # done here only lasts for this session. The marker records the version
+    # it landed on; only when that is NEWER than what the image ships did an
+    # update evaporate, and only a rebuild makes it stick.
+    _upd_baked="$($_upd_name --version 2>/dev/null | awk '{print $1}')"
+    _upd_last="$(head -1 "$_upd_marker" 2>/dev/null)"
+    local _upd_stale=false
+    if [ -n "$_upd_last" ] && [ -n "$_upd_baked" ] && [ "$_upd_last" != "$_upd_baked" ] \
+       && [ "$(printf '%s\n%s\n' "$_upd_baked" "$_upd_last" | sort -V | tail -1)" = "$_upd_last" ]; then
+        _upd_stale=true
+    fi
+
+    _upd_interval=$(( ${CHECK_UPDATE_EVERY_X_DAYS:-7} * 86400 ))
+    _upd_due=true
+    if [ "${UPDATE_FORCE:-false}" != "true" ] && [ -f "$_upd_marker" ]; then
+        _upd_age=$(( $(date +%s) - $(stat -c %Y "$_upd_marker" 2>/dev/null || echo 0) ))
+        [ "$_upd_age" -lt "$_upd_interval" ] && _upd_due=false
+    fi
+    if [ "$_upd_due" = false ]; then
+        if [ "$_upd_stale" = true ]; then
+            boot_warn update "$_upd_name $_upd_baked · $_upd_last was downloaded but is gone"
+            boot_note "keep updates with:  $_upd_cmd --build"
+        else
+            boot_ok update "$_upd_name $_upd_baked · checked $((_upd_age / 86400))d ago"
+        fi
+        return 0
+    fi
+
+    _upd_log=$(mktemp)
+    _upd_ok=true
+    npm install -g --silent "$_upd_pkg" >"$_upd_log" 2>&1 || _upd_ok=false
+    if [ "$_upd_ok" = true ] && [ "$_upd_name" = "claude" ]; then
+        node /usr/local/lib/node_modules/@anthropic-ai/claude-code/install.cjs >>"$_upd_log" 2>&1 || _upd_ok=false
+    fi
+    if [ "$_upd_ok" = true ]; then
+        _upd_new="$($_upd_name --version 2>/dev/null | awk '{print $1}')"
+        printf '%s\n' "$_upd_new" > "$_upd_marker" 2>/dev/null || touch "$_upd_marker" 2>/dev/null || true
+        if [ "$_upd_new" = "$_upd_baked" ]; then
+            boot_ok update "$_upd_name $_upd_new · up to date"
+        else
+            boot_ok update "$_upd_name $_upd_baked → $_upd_new"
+            boot_note "this session only — keep it with:  $_upd_cmd --build"
+        fi
+    else
+        boot_warn update "check failed — using $_upd_name $_upd_baked"
+        boot_note WARNING "$(tail -1 "$_upd_log")"
+    fi
+}

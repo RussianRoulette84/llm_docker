@@ -56,6 +56,27 @@ echo "BUILDER_API_P4SS=$(openssl rand -hex 16)" >> ~/Projects/llm-docker/src/.en
 
 ## 2. Add your project (a shard file)
 
+### Fast path — let the bootstrap wizard do the container side
+
+From **inside** the project's container, run the bootstrap command:
+
+```
+/LLM-DOCKER-BUILDER-API-BOOTSTRAP            # or pass: python | php | node
+```
+
+It auto-detects the stack and wires the **project side** for you: drops the
+`*-ops` / logs MCP servers, merges `.mcp.json`, seeds `.env.example`, appends
+`.gitignore` entries — then **prints the `[project.<name>]` block** to paste
+into the host shard. It never touches the host config itself; that stays
+host-owned (the trust boundary). Safe to re-run after upgrading llm-docker.
+
+So the whole flow is: run the wizard inside the container → copy the block it
+prints → paste it into `~/.llm-docker/api_config/<name>.toml` on your Mac →
+launch. The rest of this section is the **manual** version of that shard, and
+explains the fields the wizard emits.
+
+### Manual: write the shard yourself
+
 Create `~/.llm-docker/api_config/myapp.toml`. Pick a **unique port** per project
 (6666 is llm-docker's; use 6701, 6702, … for yours). Opt into the language packs
 you want — that's how the project inherits `pytest`, `npm-build`, etc.
@@ -78,6 +99,25 @@ args        = []
 timeout_s   = 120
 description = "Deploy myapp"
 ```
+
+**Two job shapes.** The flat `[project.myapp.jobs.deploy]` above is one. The
+other is a **generic verb** implemented per platform — the base config defines
+the vocabulary (`up` / `down` / `restart` / `build` / `lint` / `test` / …) and
+your shard fills in each platform:
+
+```toml
+[project.myapp.jobs.up.platforms.web]
+command = "docker"
+args    = ["compose", "up", "-d"]
+
+[project.myapp.jobs.up.platforms.ios]
+command = "xcodebuild"
+args    = ["-workspace", "App.xcworkspace", "build"]
+cwd     = "ios"
+```
+
+The agent calls `POST /job/up?platform=web`. An unimplemented platform returns
+404 with the list the project *does* implement.
 
 **Job rules** (enforced at config load):
 - Placeholders must be standalone argv elements: `args = ["--filter", "{x}"]` ✅,
@@ -132,7 +172,8 @@ curl -s -H "X-Builder-API-Password: $BUILDER_API_P4SS" \
 ```
 
 From inside the container the agent calls jobs via the bundled client
-(`client.run_job("pytest", params={})`) or the `*-ops` MCP tools.
+(`client.run_job("pytest", params={})`) or the `*-ops` MCP tools — those MCP
+servers are the ones the bootstrap wizard (§2) dropped into the project.
 
 When you quit `cld`/`ocd` (Ctrl+C twice), the daemon is stopped and both panes
 close automatically — scoped to this project's port, so other sessions' panels
@@ -156,9 +197,9 @@ Or use the bundled helper: `src/builder-api/tomlify.sh all` (repo → host).
 
 ## 5. Optional: secrets from the vault (s3c-gorilla)
 
-Instead of keeping `BUILDER_API_PASSWORD` / API keys in `.env`, pull them from an
+Instead of keeping `BUILDER_API_P4SS` / API keys in `.env`, pull them from an
 encrypted KeePassXC database at launch (Touch ID, or password-only on a
-Hackintosh). See [s3c-gorilla](https://github.com/RussianRoulette84/s3c-gorilla).
+Hackintosh). See [s3c-gorilla](https://github.com/yaro-slav-it/s3c-gorilla).
 
 1. **Enable it** — the installer asks at step 3 (default on), or set it by hand
    in `~/Projects/llm-docker/src/llm-docker.conf` (underscores only):
@@ -170,7 +211,7 @@ Hackintosh). See [s3c-gorilla](https://github.com/RussianRoulette84/s3c-gorilla)
 
 2. **Install gorilla** (the installer offers this at the end too):
    ```
-   bash <(curl -fsSL https://raw.githubusercontent.com/RussianRoulette84/s3c-gorilla/master/src/install.sh)
+   bash <(curl -fsSL https://raw.githubusercontent.com/yaro-slav-it/s3c-gorilla/master/src/install.sh)
    ```
 
 3. **Populate the vault** — in KeePassXC, create an entry titled **`llm-docker`**,
@@ -178,9 +219,9 @@ Hackintosh). See [s3c-gorilla](https://github.com/RussianRoulette84/s3c-gorilla)
    secrets. Use the leet-renamed names (see `src/.env.example` for the full
    rename map):
    ```
-   _4NTHR0P1C_H4NDLE=...          # was ANTHROPIC_API_KEY
-   BUILDER_API_P4SS=...           # was BUILDER_API_PASSWORD
-   G1TL4B_LLMD0CKER_TEKKEN=...    # was GITLAB_LLMDOCKER_TOKEN
+   _4NTHR0P1C_H4NDLE=...
+   BUILDER_API_P4SS=...
+   G1TL4B_LLMD0CKER_TEKKEN=...
    ```
    Per-project secrets go in a second entry titled like the **project folder**
    (`myapp`). env-gorilla merges the `llm-docker` + `<project>` profiles into one
@@ -201,7 +242,7 @@ The container ships with an in-container ssh-agent. Keys live in agent memory
 only — they're never written to disk. Three ways to set outbound SSH up:
 
 **Path A — vault (recommended if you use s3c-gorilla).**
-- Attach the private keys as base64 env vars on `ENV/llm-docker`: `LLMD0CKER_SHH_3D25519_PVYT_B64`, `PS4_SHH_3D25519_PVYT_B64`.
+- Attach the private keys as base64 env vars on `ENV/llm-docker`: `LLMD0CKER_SHH_3D25519_PVYT_B64`, plus any `NAME_SHH_3D25519_PVYT_B64` for extra keys.
 - Attach the ssh config as a real file to `SSH/llm-docker-ssh-config` (a plain text attachment named `config`).
 - env-gorilla drops the config file at `$S3C_ATTACHMENT_DIR/config` on unlock; the container copies it into `/root/.ssh/config` at startup.
 

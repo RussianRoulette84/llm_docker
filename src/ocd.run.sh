@@ -31,7 +31,7 @@ run_opencode_container() {
     fi
     DOCKER_WORKDIR="$_LLM_DOCKER_WORKDIR"
 
-    _log OCD "Starting OpenCode sandbox in $DOCKER_WORKDIR..."
+    _log_silent OCD "Starting OpenCode sandbox in $DOCKER_WORKDIR..."
 
     # Forward terminal environment variables for proper mouse reporting and scrolling
     if command -v stty > /dev/null 2>&1; then
@@ -46,35 +46,35 @@ run_opencode_container() {
     # Order: conf first, .env second — .env wins on conflicts.
     _source_all_config
 
+    # This container's port: SSH port when inbound is on, and the number in
+    # the container name either way (opencode-PROJECT-PORT).
+    _llm_container_port OCD
+
     # SSH port publish requires bridge networking.
-    # Slot N → 8884 + (N - 1). No slot → base port with auto-bump when taken.
-    # See cld for the same logic.
     SSH_PORT_MAPPING=""
     if [ "${LLM_D0CKER_SHH_EN4BLED:-false}" = "true" ]; then
-        _SSH_BASE="${LLM_DOCKER_SSH_HOST_PORT:-8884}"
+        # Port picked with the container name (_llm_container_port).
         _SSH_CONTAINER="${LLM_DOCKER_SSH_PORT:-22}"
-        if [ -n "$SLOT" ]; then
-            _SSH_HOST_PORT=$(( _SSH_BASE + SLOT - 1 ))
-        else
-            _SSH_HOST_PORT="$_SSH_BASE"
-            _SSH_MAX=$(( _SSH_BASE + 50 ))
-            while (timeout 1 bash -c "</dev/tcp/127.0.0.1/$_SSH_HOST_PORT") 2>/dev/null; do
-                _SSH_HOST_PORT=$(( _SSH_HOST_PORT + 1 ))
-                if [ "$_SSH_HOST_PORT" -gt "$_SSH_MAX" ]; then
-                    _log OCD ERROR "No free SSH port in $_SSH_BASE-$_SSH_MAX. Stop some containers or pass --slot N."
-                    exit 1
-                fi
-            done
-            if [ "$_SSH_HOST_PORT" != "$_SSH_BASE" ]; then
-                _log OCD "SSH port $_SSH_BASE busy — using $_SSH_HOST_PORT (ssh -p $_SSH_HOST_PORT root@localhost)"
-            fi
-        fi
+        _log_silent OCD "SSH inbound on port $_SSH_HOST_PORT (ssh -p $_SSH_HOST_PORT root@localhost)"
         SSH_PORT_MAPPING="-p ${_SSH_HOST_PORT}:${_SSH_CONTAINER}"
     fi
 
     # SSH host keys + outbound keys come from the env-gorilla vault at
     # container start (see docker-entrypoint.sh + setup-ssh.sh). Keys live
     # in the ssh-agent's memory only, never on disk.
+
+    # -cc: the menu decides which session opens (or a fresh one).
+    if [ "$PICK_SESSION" = true ]; then
+        local _picked
+        if ! _picked="$(_pick_session opencode \
+                "$HOME/.llm-docker/opencode/.local/share/opencode/sessions-index.tsv" "$DOCKER_WORKDIR")"; then
+            boot_fail session "no session picked"
+            exit 0
+        fi
+        CONTINUE_SESSION=false
+        RESUME_SESSION=""
+        [ "$_picked" = new ] || RESUME_SESSION="$_picked"
+    fi
 
     # Session restore resolution:
     #   -c <UUID>     → RESUME_SESSION (direct)
@@ -94,13 +94,13 @@ run_opencode_container() {
         RESUME_SESSION=$(_lookup_terminal_session "$_TS_TID" "$_LLM_PROJECT_TOKEN" \
             _opencode_session_alive)
         if [ -n "$RESUME_SESSION" ]; then
-            echo "[OCD][terminal] tab ${_TS_TID%%:*} -> ${RESUME_SESSION:0:24}"
+            _log_silent OCD "terminal: tab ${_TS_TID%%:*} -> ${RESUME_SESSION:0:24}"
         else
             # Must be explicit: bare `opencode` reopens the newest chat on its
             # own, so leaving -c on here is what made every tab land in the
             # same chat. The fresh-launch branch below sends --prompt instead.
             CONTINUE_SESSION=false
-            echo "[OCD][terminal] no remembered chat for this project — starting fresh"
+            _log_silent OCD "terminal: no remembered chat for this project — starting fresh"
         fi
     fi
 
@@ -201,7 +201,8 @@ run_opencode_container() {
 
     # CAP_* / SECURITY_OPT are unquoted on purpose — they word-split into
     # multiple --cap-add / --cap-drop / --security-opt args.
-    local CONTAINER_NAME="llm-docker-opencode-$$"
+    local CONTAINER_NAME
+    CONTAINER_NAME="$(_llm_container_name opencode "$WORKDIR")"
     export CONTAINER_NAME
 
     _iterm_tag "OpenCode" "$WORKDIR"
@@ -215,13 +216,12 @@ run_opencode_container() {
     _ocd_on_exit() {
         _save_terminal_session "$(_terminal_id)" "$_LLM_PROJECT_TOKEN" "$_TS_WORKDIR" \
             "$_TS_BASELINE" "$RESUME_SESSION" "$_TS_PANE_FILE" 2>/dev/null || true
+        _companion_state_end "$CONTAINER_NAME"
         _teardown_builder_api
         _iterm_untag
     }
     trap _ocd_on_exit EXIT INT TERM HUP
 
-    # Resolve image tag: prefer the opencode-only image, fall back to the
-    # combined llm-docker:latest if that's what install.sh produced.
     local IMAGE_TAG
     IMAGE_TAG="$(_llm-docker_image_for_tool opencode)"
 
@@ -246,9 +246,11 @@ run_opencode_container() {
     local _ts_idx="$HOME/.llm-docker/opencode/.local/share/opencode/sessions-index.tsv"
     [ -f "$_ts_idx" ] && _TS_BASELINE="$(awk -F'\t' 'NF>=4 {b=$4} END{print b+0}' "$_ts_idx")"
 
+    boot_container "$CONTAINER_NAME"
     docker run --rm -it \
         --label com.docker.compose.project=llm-docker \
         --label "llm-docker-project=$_LLM_PROJECT_TOKEN" \
+        --label "llm-docker-workdir=$WORKDIR" \
         --label "llm-docker-tool=opencode" \
         --hostname llm-docker \
         --name "$CONTAINER_NAME" \
@@ -268,16 +270,21 @@ run_opencode_container() {
         -v llm-docker-opencode-data:/root/.local/share/opencode \
         -v "$HOME/.llm-docker/opencode/.local/share/opencode:/mnt/opencode-mirror" \
         -v "$HOME/.llm-docker/opencode/.cache/opencode:/root/.cache/opencode" \
+        -v "$HOME/.llm-docker/dropbox:/root/.llm-docker/dropbox" \
+        -v "$HOME/.llm-docker/alerts:/root/.llm-docker/alerts" \
+        -v "$HOME/.llm-docker/state:/root/.llm-docker/state" \
+        -v "$SCRIPT_DIR/docker/llm-alert:/usr/local/bin/llm-alert:ro" \
+        -v "$SCRIPT_DIR/docker/llm-state:/usr/local/bin/llm-state:ro" \
+        -v "$SCRIPT_DIR/docker/opencode-alerts.js:/root/.config/opencode/plugins/alerts.js:ro" \
         -v "$SCRIPT_DIR/llm-container-opencode-config.jsonc:/opt/llm-docker/templates/opencode.config.jsonc:ro" \
         -v "$SCRIPT_DIR/docker/docker-entrypoint.sh:/usr/local/bin/docker-entrypoint.sh:ro" \
         -v "$SCRIPT_DIR/docker/entrypoint-lib.sh:/usr/local/bin/entrypoint-lib.sh:ro" \
+        -v "$SCRIPT_DIR/docker/setup-ssh.sh:/setup-ssh.sh:ro" \
         -v "$SCRIPT_DIR/docker/opencode-db.sh:/usr/local/bin/opencode-db.sh:ro" \
         -v "$SCRIPT_DIR/docker/opencode-pane-session.js:/root/.config/opencode/plugins/pane-session.js:ro" \
         -v "$SCRIPT_DIR/../scripts/ocd_db_restore.sh:/usr/local/bin/ocd-db-maintain.sh:ro" \
         -v "$SCRIPT_DIR/docker/rm-guard.sh:/usr/local/bin/rm:ro" \
-        -v "$SCRIPT_DIR/../README.md:/opt/llm-docker/README.md:ro" \
-        -v "$SCRIPT_DIR/ascii/llm-docker.txt:/opt/llm-docker/ascii.txt:ro" \
-        -v "$SCRIPT_DIR/docker/colorize.sh:/opt/llm-docker/colorize.sh:ro" \
+        -v "$SCRIPT_DIR/lib:/opt/llm-docker/lib:ro" \
         -e NODE_ENV="${NODE_ENV:-production}" \
         -e SANDBOX_ENABLED="${SANDBOX_ENABLED:-true}" \
         -e INTERNET_ACCESS="${INTERNET_ACCESS:-true}" \
@@ -286,6 +293,8 @@ run_opencode_container() {
         -e LINES \
         -e COLORTERM=truecolor \
         -e TOOL=opencode \
+        -e LLM_CONTAINER_NAME="$CONTAINER_NAME" \
+        -e LLM_DOCKER_PROJECT_NAME="$(basename "$WORKDIR")" \
         -e USE_TMUX="$USE_TMUX" \
         -e TMUX_TEAM="$TMUX_TEAM" \
         -e TMUX_TEAM_SIZE="$TMUX_TEAM_SIZE" \
@@ -298,5 +307,5 @@ run_opencode_container() {
         $ENV_FILES \
         $EXTRA_ENV \
         "$IMAGE_TAG" "$@"
-
+    _alert_container_exit $? "$(basename "$WORKDIR")" opencode
 }

@@ -18,7 +18,7 @@ cp /path/to/llm-docker/src/builder-api/builder-api.host.toml.example \
    ~/.llm-docker/api_config/builder-api.toml
 # Add each project as its own shard file in the same dir:
 #   ~/.llm-docker/api_config/<your-project>.toml  with a [project.<name>] block
-export BUILDER_API_PASSWORD=$(openssl rand -hex 16)   # or set in shell rc
+export BUILDER_API_P4SS=$(openssl rand -hex 16)   # or set in shell rc
 
 # 2. Launch (cld / ocd do this for you when you pass `-a`)
 python3 /path/to/llm-docker/src/builder-api/server.py --project <name>
@@ -123,7 +123,6 @@ Core keys:
 | `name`              | Label shown in `/` and `/status` |
 | `bind`              | Interface (`127.0.0.1` default, `0.0.0.0` to expose to LAN) |
 | `port`              | TCP port (default 6666) |
-| `password`          | API password. **Required** when `bind != 127.0.0.1`. Use `${BUILDER_API_PASSWORD}` to pull from env. |
 | `auth_reads`        | Require auth on GETs too. Defaults `true` when bound non-loopback, else `false` |
 | `[build].command`   | The one command the API is allowed to run for builds (legacy single-command shape) |
 | `[build].allowed_args` | Closed whitelist of flag strings `[build].command` may receive from the API |
@@ -153,8 +152,6 @@ effect for **new** enqueues:
   edited jobs become available immediately via `POST /job/<name>`
 - `[project.<n>.logs].*` — new aliases reachable, removed aliases start
   returning 404
-- `[defaults].password`, `[project.<n>].password` — new value enforced on
-  next request
 
 Already-running builds keep their snapshotted command + timeout — a hot
 reload won't yank a build mid-flight. If the new file fails to parse,
@@ -213,7 +210,7 @@ The daemon refuses to start if any of these are violated:
 
 ```bash
 curl -X POST http://127.0.0.1:6666/job/phpunit \
-  -H "X-Builder-API-Password: $BUILDER_API_PASSWORD" \
+  -H "X-Builder-API-Password: $BUILDER_API_P4SS" \
   -H 'Content-Type: application/json' \
   -d '{"params": {"test": "PinCreateTest"}, "agent_id": "my-mcp"}'
 ```
@@ -227,7 +224,7 @@ Add `?dryrun=1` to validate + return what would run, without enqueueing:
 
 ```bash
 curl -X POST 'http://127.0.0.1:6666/job/phpunit?dryrun=1' \
-  -H "X-Builder-API-Password: $BUILDER_API_PASSWORD" \
+  -H "X-Builder-API-Password: $BUILDER_API_P4SS" \
   -H 'Content-Type: application/json' \
   -d '{"params":{"test":"PinCreateTest"}}'
 # {"dryrun": true, "job": "phpunit", "would_run": ["vendor/bin/phpunit", "--filter", "PinCreateTest"], ...}
@@ -349,8 +346,9 @@ Anything less than careful thinking here turns it into an escape vector.
 
 - `execvp` throughout — no `sh -c`, so shell metacharacters in a
   whitelisted arg are inert.
-- Non-loopback binds force `password` to be set; server won't start
-  otherwise.
+- The password comes only from `BUILDER_API_P4SS` in the daemon's
+  environment (vault, or `.env` without env-gorilla). Non-loopback binds
+  refuse to start without it.
 - `auth_reads = true` by default on non-loopback binds, so `/logs` and
   `/events` aren't passive data leaks on your LAN.
 - `/ws` always requires auth, even when `auth_reads = false`.
@@ -358,8 +356,7 @@ Anything less than careful thinking here turns it into an escape vector.
 
 **What's your responsibility:**
 
-- Keep the password out of git. Use
-  `password = "${BUILDER_API_PASSWORD}"` and export it in your shell.
+- Keep `BUILDER_API_P4SS` in the vault, not in any file the container can read.
 - If your build needs shell features (`cd foo && make`), wrap them in
   a script (`./build.sh`) that the API invokes. `execvp` is not a shell.
 - Keep `~/.llm-docker/api_config/builder-api.toml` outside any container mount and
@@ -387,7 +384,7 @@ projects that use different ports/passwords:
 |------------------------|------------------------|----------|
 | `BUILDER_API_HOST`     | `host.docker.internal` | Daemon hostname from container's view |
 | `BUILDER_API_PORT`     | `6666`                 | Daemon port |
-| `BUILDER_API_PASSWORD` | *(none)*               | Sent as `X-Builder-API-Password` header |
+| `BUILDER_API_P4SS` | *(none)*               | Sent as `X-Builder-API-Password` header |
 | `BUILDER_AGENT_ID`     | *(none)*               | Optional `X-Agent-ID` label for queue history |
 
 The llm-docker `cld`/`ocd` wrappers forward these into the container
@@ -399,7 +396,7 @@ There's no daemoniser — you start it in a terminal:
 
 ```sh
 python3 server.py --project <name>                # reads ~/.llm-docker/api_config/builder-api.toml
-BUILDER_API_PASSWORD=secret python3 server.py --project my-project
+BUILDER_API_P4SS=secret python3 server.py --project my-project
 python3 server.py --project foo --config /custom/path.toml
 ```
 

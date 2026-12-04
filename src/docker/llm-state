@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""llm-state — keep this session's state file for the LLM Docker Companion app.
+
+Usage: llm-state busy | idle | merge | usage
+  busy    Claude/OpenCode started working (prompt sent). The hook's JSON on
+          stdin gives the chat id and the chat file, so the companion can
+          copy the id and see when a chat stops moving (Esc fires no hook).
+  idle    it finished or is waiting on you
+  merge   JSON object on stdin is merged in (the status line sends model,
+          effort, context % and usage limits; OpenCode sends chat id + ctx)
+  usage   asks claude.ai for the per-model weekly limit (e.g. Fable), which
+          the status line JSON doesn't carry; the status line runs it every
+          few minutes in the background
+
+Writes /root/.llm-docker/state/<container>.json (the Mac's
+~/.llm-docker/state/), which the companion reads for its session list,
+the context meter and "never sleep". The host launcher marks the file
+"ended" when the session is over; the next session with that name starts it
+fresh. Never fails the caller: problems go to stderr, exit code 0.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+
+STATE_DIR = "/root/.llm-docker/state"
+MERGE_KEYS = {"model", "effort", "ctx_pct", "sess_pct", "sess_reset", "week_pct", "week_reset", "chat_id"}
+CREDENTIALS = "/root/.claude/.credentials.json"
+USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+
+
+def _err(msg: str) -> None:
+    sys.stderr.write(f"Error: llm-state: {msg}\n")
+
+
+def _read_stdin() -> str:
+    if sys.stdin.isatty():
+        return ""
+    try:
+        return sys.stdin.read()
+    except OSError:
+        return ""
+
+
+def _load(path: str, container: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        # An "ended" file belongs to an earlier session with the same name.
+        if isinstance(data, dict) and not data.get("ended"):
+            return data
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        _err(f"unreadable {path}, starting fresh: {e}")
+    return {
+        "container": container,
+        "tool": os.environ.get("TOOL", "claude"),
+        "project": os.environ.get("LLM_DOCKER_PROJECT_NAME", ""),
+        "iterm_session": os.environ.get("ITERM_SESSION_ID", "").split(":")[-1],
+        "busy": False,
+    }
+
+
+def _iso_epoch(value: str) -> int | None:
+    """'2026-12-07T22:00:00.3+00:00' → epoch seconds (None when unparsable)."""
+    try:
+        return int(datetime.fromisoformat(value).timestamp())
+    except (TypeError, ValueError):
+        return None
+
+
+def _scoped_limit() -> dict:
+    """The per-model weekly limit from claude.ai, as state fields:
+    scoped_name ("Fable"), scoped_pct, scoped_reset. Empty dict when none."""
+    with open(CREDENTIALS, encoding="utf-8") as f:
+        token = json.load(f)["claudeAiOauth"]["accessToken"]
+    req = urllib.request.Request(USAGE_URL, headers={
+        "Authorization": f"Bearer {token}",
+        "anthropic-beta": "oauth-2025-04-20",
+        "User-Agent": "llm-docker-companion",
+    })
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        body = json.load(resp)
+    for limit in body.get("limits") or []:
+        model = ((limit.get("scope") or {}).get("model") or {}).get("display_name")
+        if limit.get("kind") == "weekly_scoped" and model:
+            return {
+                "scoped_name": model,
+                "scoped_pct": limit.get("percent_precise", limit.get("percent")),
+                "scoped_reset": _iso_epoch(limit.get("resets_at", "")),
+            }
+    return {"scoped_name": None, "scoped_pct": None, "scoped_reset": None}
+
+
+def _save(path: str, data: dict) -> None:
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def main() -> int:
+    action = sys.argv[1] if len(sys.argv) > 1 else ""
+    if action not in ("busy", "idle", "merge", "usage"):
+        _err("usage: llm-state busy|idle|merge|usage")
+        return 0
+    stdin = _read_stdin()  # hooks send JSON on stdin; always drain it
+    container = os.environ.get("LLM_CONTAINER_NAME", "")
+    if not container:
+        _err("LLM_CONTAINER_NAME not set — launched outside cld/ocd?")
+        return 0
+    path = os.path.join(STATE_DIR, f"{container}.json")
+    try:
+        # The network call happens before the file is read, so a slow answer
+        # never overwrites a busy/idle change made meanwhile.
+        scoped = _scoped_limit() if action == "usage" else {}
+        data = _load(path, container)
+        now = int(time.time())
+        if action == "busy":
+            # Always restart the clock: after an Esc no Stop hook ran, so the
+            # old busy flag is still set.
+            data["busy_since"] = now
+            data["busy"] = True
+            hook = json.loads(stdin) if stdin.strip().startswith("{") else {}
+            if hook.get("session_id"):
+                data["chat_id"] = hook["session_id"]
+            if hook.get("transcript_path"):
+                data["transcript"] = hook["transcript_path"]
+        elif action == "usage":
+            data.update(scoped)
+        elif action == "idle":
+            data["busy"] = False
+        else:
+            incoming = json.loads(stdin or "{}")
+            data.update({k: v for k, v in incoming.items() if k in MERGE_KEYS})
+        data["updated"] = now
+        _save(path, data)
+    except (OSError, ValueError, KeyError, urllib.error.URLError) as e:
+        _err(f"cannot update {path}: {e}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

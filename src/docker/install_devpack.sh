@@ -418,7 +418,7 @@ if _is_true "${INSTALL_RUST:-false}"; then
 fi
 
 # ── SSH (openssh-server only when user enabled SSH in llm-docker.conf) ────
-if _is_true "${LLM_DOCKER_SSH_ENABLED:-false}"; then
+if _is_true "${LLM_D0CKER_SHH_EN4BLED:-false}"; then
     echo "[DEVPACK] SSH group"
     _apt_install openssh-server
 fi

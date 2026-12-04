@@ -5,6 +5,15 @@ set -e
 # env-gorilla secret injection before launch (sourced; may re-exec the launcher
 # through env-gorilla). Needs $_self_dir because setup.sh isn't sourced yet.
 _self_dir="$( cd "$( dirname "$( realpath "${BASH_SOURCE[0]}" )" )" && pwd )"
+
+# Startup screen: the banner comes first, before the vault unlock (which
+# re-runs this script — the flag keeps it to one banner).
+source "$_self_dir/lib/boot.sh"
+if [ -z "${LLM_DOCKER_BANNER_SHOWN:-}" ]; then
+    boot_banner opencode
+    export LLM_DOCKER_BANNER_SHOWN=1
+fi
+
 source "$_self_dir/setup/preflight.sh"
 
 SCRIPT_DIR="$_self_dir"
@@ -39,7 +48,7 @@ case " $* " in
 esac
 
 # Ensure Docker is running (shared helper — see setup/docker.sh).
-_ensure_docker_running OCD
+boot_mac OCD
 
 # Quick pre-scan for the two rebuild flags:
 #   --build         smart rebuild: re-runs install scripts inside the existing
@@ -54,8 +63,8 @@ for _arg in "$@"; do
     case "$_arg" in
         --rebuild-force)
             _user_requested_force_rebuild=true
-            _log OCD "Force rebuild (--rebuild-force) — removing llm-docker-opencode:latest + llm-docker:latest..."
-            docker rmi llm-docker-opencode:latest llm-docker:latest 2>/dev/null || true
+            _log OCD "Force rebuild (--rebuild-force) — removing llm-docker-opencode:latest..."
+            docker rmi llm-docker-opencode:latest 2>/dev/null || true
             ;;
         --build)
             _user_requested_build=true
@@ -116,17 +125,13 @@ fi
 unset _tmux_flip_kvs _tmux_flip_labels
 
 # Auto-setup on first run (dirs, .env, image).
-# Build the opencode-only image (llm-docker-opencode:latest). If install.sh
-# has already produced the combined llm-docker:latest, that's reused —
-# otherwise we skip the claude-code install entirely.
-run_setup opencode
-
-# Smart rebuild (--build): re-run install scripts inside the existing image
-# and commit. No-op when --rebuild-force already triggered a full build via
-# run_setup, since the image is now fresh.
-if [ "$_user_requested_build" = true ] && [ "$_user_requested_force_rebuild" != true ]; then
-    setup_image_incremental opencode || _log OCD ERROR "Smart rebuild reported errors — see logs/llm-docker.log"
-fi
+# Build the opencode-only image (llm-docker-opencode:latest) when it's missing.
+# Smart rebuild (--build) re-runs the install scripts inside the existing
+# image; skipped after --rebuild-force, whose full build is already fresh.
+_smart_build=false
+[ "$_user_requested_build" = true ] && [ "$_user_requested_force_rebuild" != true ] && _smart_build=true
+boot_image opencode "$_smart_build"
+unset _smart_build
 unset _user_requested_build _user_requested_force_rebuild
 
 # DOCKER_DIR = container-side parent for every mount (default /root).
@@ -159,6 +164,7 @@ WINDOW_COUNT=1
 WINDOW_DELAY=0.5
 CONTINUE_SESSION=false
 RESUME_SESSION=""
+PICK_SESSION=false        # -cc: arrow-key menu of this folder's chats
 SLOT=""
 START_API=false           # --api / -a toggle; see _maybe_start_api below
 START_API_BG=false        # -ab / --api-bg: skip the window, background only
@@ -176,6 +182,10 @@ while [[ $# -gt 0 ]]; do
         -d|--delay)
             WINDOW_DELAY="$2"
             shift 2
+            ;;
+        -cc|--pick)
+            PICK_SESSION=true
+            shift
             ;;
         -c|--continue)
             # -c alone = continue last. -c <UUID> = resume specific session.
@@ -270,6 +280,8 @@ POSITIONAL
 SESSION / SLOT
   -c, --continue        Continue the most recent session in this directory.
   -c <UUID>             Resume a specific OpenCode session by UUID.
+  -cc, --pick           Pick the chat to reopen from a menu (title, age, size,
+                        last prompts). Needs fzf.
   --slot <N>            Auto-save/restore a tagged session for slot N.
                         `-c --slot N` resumes slot N's last session.
   -d, --delay <sec>     Seconds between opening windows (default: 0.5).
@@ -295,7 +307,7 @@ TMUX MODES  (mutually exclusive — pick at most one)
 BUILDER API
   -a, --api [bool]      Spawn the host-side builder-api daemon in a new
                         terminal. `-a` alone = on. `-a false` = off.
-                        Default: off. Requires BUILDER_API_PASSWORD in .env.
+                        Default: off. Requires BUILDER_API_P4SS in .env.
 
 CONTAINER LIFECYCLE
   --clean               Stop + remove any leftover llm-docker containers
@@ -312,7 +324,7 @@ CONTAINER LIFECYCLE
                         install_cli.sh. Falls back to a full build when no
                         image exists yet.
   --rebuild-force       Full rebuild from the Dockerfile — removes
-                        llm-docker-opencode:latest + llm-docker:latest, then
+                        llm-docker-opencode:latest, then
                         rebuilds from scratch. Slow but clean. Use when --build
                         cruft is bothering you, or when you've edited the
                         Dockerfile itself.
@@ -339,8 +351,8 @@ EXAMPLES
   ocd ./my-project -a                Open my-project + start builder-api
 
 CONFIG (in src/)
-  .env                  Secrets: OPENAI_API_KEY, ZAI_API_KEY,
-                        BUILDER_API_PASSWORD, LLM_DOCKER_SSH_AUTHORIZED_KEYS
+  .env                  Secrets: _0P3N4I_H4NDLE, Z41_H4NDLE,
+                        BUILDER_API_P4SS, LLM_D0CKER_SHH_4UTH_PBLKZ
   llm-docker.conf       Everything else: DOCKER_DIR, WORKSPACE_DIR,
                         SANDBOX_ENABLED, INTERNET_ACCESS, INSTALL_* groups,
                         SSH settings
@@ -375,7 +387,7 @@ done
 
 # --clean: stop + remove any leftover llm-docker containers before launching.
 if [ "$CLEAN_CONTAINERS" = true ]; then
-    # Label-based so both llm-docker:latest and llm-docker-<tool>:latest match.
+    # Label-based so containers of every llm-docker image match.
     _leftover_ids=$(docker ps -aq --filter "label=com.docker.compose.project=llm-docker" 2>/dev/null)
     if [ -n "$_leftover_ids" ]; then
         _log OCD "Cleaning up $(echo "$_leftover_ids" | wc -l | tr -d ' ') leftover llm-docker container(s)..."

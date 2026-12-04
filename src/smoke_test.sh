@@ -34,8 +34,8 @@ if [ ! -f "$SCRIPT_DIR/llm-docker.conf" ]; then
     echo "${RED}llm-docker.conf not found — run install.sh first.${RESET}" >&2
     exit 1
 fi
-if ! docker image inspect llm-docker:latest >/dev/null 2>&1; then
-    echo "${RED}llm-docker:latest image missing — run install.sh first.${RESET}" >&2
+if ! docker image inspect llm-docker-claude:latest >/dev/null 2>&1; then
+    echo "${RED}llm-docker-claude:latest image missing — run install.sh first.${RESET}" >&2
     exit 1
 fi
 
@@ -72,7 +72,7 @@ fi
 
 printf "\n${BOLD}${PURPLE}llm-docker · SSH smoke test${RESET}\n"
 printf "${DIM}────────────────────────────────────────────${RESET}\n"
-_info "image:         llm-docker:latest"
+_info "image:         llm-docker-claude:latest"
 _info "host port:     $TEST_HOST_PORT  →  container $SSH_PORT"
 
 CNAME="llm-docker-smoke-$$"
@@ -97,11 +97,17 @@ while IFS='=' read -r _ename _; do
 done < <(env)
 unset _ename _ENV_BLOCK
 
-# Diagnostic — where does the authorized-keys var live?
-_AUTH_LEN=${#LLM_D0CKER_SHH_4UTH_PBLKZ}
-_ENV_HAS=$(grep -c '^LLM_D0CKER_SHH_4UTH_PBLKZ=' "$SCRIPT_DIR/.env" 2>/dev/null || echo 0)
-_info "auth-keys sources: shell=${_AUTH_LEN}chars  .env=${_ENV_HAS}line(s)"
-unset _AUTH_LEN _ENV_HAS
+# Vault only: with env-gorilla installed the vault is the one source of
+# secrets and .env is never read. Without it, .env is the fallback.
+ENV_FILE_ARG=""
+if command -v env-gorilla >/dev/null 2>&1; then
+    _info "secrets from: vault (env-gorilla)"
+elif [ -f "$SCRIPT_DIR/.env" ]; then
+    ENV_FILE_ARG="--env-file $SCRIPT_DIR/.env"
+    _info "secrets from: .env"
+else
+    _fail "no env-gorilla and no .env — nowhere to read the SSH keys from"; exit 1
+fi
 
 docker run -d --rm \
     --name "$CNAME" \
@@ -109,11 +115,11 @@ docker run -d --rm \
     --network bridge \
     -p "${TEST_HOST_PORT}:${SSH_PORT}" \
     --env-file "$SCRIPT_DIR/llm-docker.conf" \
-    --env-file "$SCRIPT_DIR/.env" \
+    $ENV_FILE_ARG \
     $EXTRA_ENV \
     -v "$HOME/.llm-docker/ssh:/etc/ssh/keys" \
     --entrypoint bash \
-    llm-docker:latest -c '/setup-ssh.sh && sleep 60' >/dev/null || {
+    llm-docker-claude:latest -c '/setup-ssh.sh && sleep 60' >/dev/null || {
         _fail "docker run failed"; exit 1;
     }
 _ok "container started ($CNAME)"

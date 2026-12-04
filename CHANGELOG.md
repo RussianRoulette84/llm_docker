@@ -1,6 +1,41 @@
+# v4.1.0 (2026-12-04)
+
+## Companion app (macOS menu bar)
+- [NEW] Control center in the menu bar: live sessions with context rings (OpenCode too) and ⌥ actions, usage-limit rings with the Fable limit and your pace, Docker health warnings, "never sleep while LLM-Docker works", quick launch, a Settings window for `llm-docker.conf`, and a Turn off button for the night with "Restore all sessions" the next morning (same windows, tabs and chats).
+- [NEW] Dropbox: screenshots (region, window, whole screen), clipboard images, files dropped on the menu icon and short screen recordings (whole screen, an area or a window) land straight in the container with the path copied — `/ss` lets Claude see them.
+- [NEW] Notifications when Claude or OpenCode finishes or needs you: click to jump to the tab, swipe to dismiss, snooze, mute per project, and a history in the menu.
+
+## Side panels (`cld -a` / `ocd -a`)
+- [NEW] Panels open instantly next to your tab, at their final size, without resizing your window.
+- [NEW] Clean redraw on resize, and long lines end with "…".
+- [NEW] Panels get their own iTerm profile, set up by the installer.
+- [NEW] The verbose panel is in color: dates, times, log levels (errors red), JSON keys and values, build headers, ✓ / ✗.
+
+## cld & ocd
+- [NEW] `-cc` opens a menu to pick which chat to reopen: title, age, size and last prompts.
+- [NEW] ocd quits only on a double Ctrl+C, like Claude Code (OpenCode's other shortcuts now start with Ctrl+C instead of Ctrl+X).
+- [NEW] `--build` shows a real percentage and time left from fixed step times; nothing is measured anymore.
+- [BUG] SSH into the container: the current start script is used (no warning lines when it works), and a missing SSH server says to rebuild with `--build`.
+- [NEW] Every project has its own fixed tab color (a 2nd / 3rd window gets a darker / brighter shade), and the status line shows effort, context and usage limits in ywizz colors.
+
+## Docker
+- [NEW] Containers are named `claude-PROJECT-PORT` / `opencode-PROJECT-PORT`, so Docker Desktop shows which project each one is.
+- [NEW] The Builder API can list, start, stop and restart containers, show Docker disk use, rebuild llm-docker's images and clear the build cache — never run new ones.
+
+# v4.0.2 (2026-10-31)
+
+- [CHANGE] Docker's memory limit raised to 6GB
+
 # v4.0.1 (2026-10-10)
 
 Back to Claude Code. Opus 5.5 fixed the chatty Claude issue. They sadly have monopol situation with OpenAI. Why monopol? Because they have 3-10x more chips/cards/farms then anyone else. Therefor only they can truly allow daily 8hrs of work without limitations. Z.Ai and others can't provide that. So I'm off OpenCode+GLM and back to Claude Code. It's unbeatable.
+
+## Setup & Install
+- [CHANGE] The vault question comes first and only shows when s3c-gorilla is set up — answering yes no longer restarts the installer halfway through.
+- [BUG] Vault mode still wrote the secrets you typed into a plain `.env` — they now stay in memory for the paste-ready vault block, and a leftover `.env` is wiped at the end.
+- [CHANGE] The installer no longer asks about Builder API auto-start (set `BUILDER_API_AUTOSTART` in `llm-docker.conf`).
+- [NEW] `install.sh --skip-build` skips the Docker image build — for quick re-runs.
+- [BUG] iTerm2 installed anywhere other than `/Applications` was reported missing, and the Builder API panels skipped it — it's now found wherever it lives.
 
 ## Rust
 - [NEW] Full Rust toolchain in the container (`INSTALL_RUST=true`, on by default) — rustup stable, cargo, clippy, rustfmt, nextest, audit, and the WebAssembly toolchain (wasm32 target + trunk) — plus a one-command crate linter at `scripts/linter.rs`.

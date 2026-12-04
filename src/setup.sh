@@ -14,6 +14,10 @@ if [ -f "$_YWIZZ_THEME" ]; then
     source "$_YWIZZ_THEME"
 fi
 
+# Startup screen helpers (banner, ◆ sections, spinning steps).
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/boot.sh"
+
 RST="${RESET:-$'\033[0m'}"
 GRN="${GREEN:-$'\033[38;5;82m'}"
 STEP_COLOR="${C2:-$'\033[38;5;39m'}"
@@ -24,7 +28,7 @@ STEP_COLOR="${C2:-$'\033[38;5;39m'}"
 # launcher calls one after sourcing. (setup/preflight.sh is sourced by the
 # launchers directly, before this file.)
 _SETUP_DIR="$SCRIPT_DIR/setup"
-for _m in banner log docker_log config safe_delete mask clipboard prefill docker identity launcher image; do
+for _m in banner log docker_log config safe_delete mask clipboard prefill alerts docker identity iterm launcher image startup build_progress session_pick; do
     if [ ! -f "$_SETUP_DIR/$_m.sh" ]; then
         printf 'setup.sh: missing module %s/%s.sh — broken install?\n' "$_SETUP_DIR" "$_m" >&2
         exit 1
@@ -38,5 +42,5 @@ unset _m _SETUP_DIR
 # BASH_SOURCE[0] is setup.sh, not a module. When sourced by cld/ocd/install.sh,
 # BASH_SOURCE[0] != $0 so this no-ops.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-    run_setup
+    run_setup "${1:?usage: setup.sh claude|opencode}"
 fi

@@ -15,7 +15,7 @@ Source: https://code.claude.com/docs/en/desktop-quickstart
 
 ## Prerequisites
 
-- llm-docker installed, SSH enabled (`LLM_DOCKER_SSH_ENABLED=true` in `llm-docker.conf`), auth keys set.
+- llm-docker installed, SSH enabled (`LLM_D0CKER_SHH_EN4BLED=true` in `llm-docker.conf`), auth keys set.
 - `ssh -p 8884 root@127.0.0.1` works from the Mac (verify with `./src/smoke_test.sh` or manually).
 - Claude Code is in the image (baked in by `Dockerfile` line `RUN npm install -g @anthropic-ai/claude-code`).
 - Anthropic Pro/Max/Team/Enterprise subscription (required by the desktop app).

@@ -1,0 +1,81 @@
+// Inbox — follows ~/.llm-docker/alerts/alerts.jsonl like `tail -f` and hands
+// every new line on. Writers (container hooks, launcher, Builder API) only ever
+// append one whole line per write. Lines from before the app started are skipped.
+import Foundation
+
+final class Inbox {
+    static let maxBytes: UInt64 = 1_000_000
+
+    let url = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".llm-docker/alerts/alerts.jsonl")
+    private let onLine: (Data) -> Void
+    private var offset: UInt64 = 0
+    private var partial = Data()
+    private var timer: Timer?
+
+    init(onLine: @escaping (Data) -> Void) {
+        self.onLine = onLine
+    }
+
+    func start() {
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+        } catch {
+            Log.error("alerts", "cannot create \(url.deletingLastPathComponent().path): \(error.localizedDescription)")
+        }
+        offset = size()
+        Log.info("alerts", "inbox starts at byte \(offset)")
+        timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.poll() }
+        Log.info("alerts", "following \(url.path)")
+    }
+
+    private func size() -> UInt64 {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let n = attrs[.size] as? NSNumber else { return 0 }
+        return n.uint64Value
+    }
+
+    private func poll() {
+        let end = size()
+        if end < offset {
+            offset = 0
+            partial.removeAll()
+        }
+        guard end > offset else {
+            emptyIfBig()
+            return
+        }
+        do {
+            let fh = try FileHandle(forReadingFrom: url)
+            defer { try? fh.close() }
+            try fh.seek(toOffset: offset)
+            let data = try fh.read(upToCount: Int(end - offset)) ?? Data()
+            offset += UInt64(data.count)
+            partial.append(data)
+        } catch {
+            Log.error("alerts", "cannot read inbox: \(error.localizedDescription)")
+            return
+        }
+        while let nl = partial.firstIndex(of: 0x0A) {
+            let line = Data(partial[partial.startIndex..<nl])
+            partial = Data(partial[partial.index(after: nl)...])
+            if !line.isEmpty { onLine(line) }
+        }
+        emptyIfBig()
+    }
+
+    /// Past 1 MB, with everything read, start the file over.
+    private func emptyIfBig() {
+        guard offset >= Self.maxBytes, partial.isEmpty, size() == offset else { return }
+        do {
+            let fh = try FileHandle(forWritingTo: url)
+            try fh.truncate(atOffset: 0)
+            try fh.close()
+            offset = 0
+            Log.info("alerts", "inbox passed 1 MB — emptied it")
+        } catch {
+            Log.error("alerts", "cannot empty inbox: \(error.localizedDescription)")
+        }
+    }
+}

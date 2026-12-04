@@ -18,6 +18,7 @@ RUN apt-get update && \
     tree \
     mtr \
     imagemagick \
+    poppler-utils \
     ffmpeg \
     jq \
     sqlite3 \
@@ -110,13 +111,12 @@ WORKDIR /root
 # Bake build timestamp into image (used to detect image updates at runtime)
 RUN date -u +%Y-%m-%dT%H:%M:%SZ > /IMAGE_BUILD_DATE
 
-# Magic sauce. TOOL build-arg controls which CLI(s) get installed:
-#   both     → opencode + claude-code (default; install.sh uses this)
-#   claude   → only claude-code (cld's default build)
-#   opencode → only opencode (ocd's default build)
+# Magic sauce. TOOL build-arg picks the CLI to install:
+#   claude   → claude-code (llm-docker-claude:latest, built by cld / install.sh)
+#   opencode → opencode (llm-docker-opencode:latest, built by ocd)
 # NOTE: this MUST run before install_devpack.sh — Codeman's installer scans
 # PATH for claude/opencode and re-installs them from scratch if missing.
-ARG TOOL=both
+ARG TOOL
 COPY llm-docker.conf /tmp/llm-docker.conf
 COPY docker/install_cli.sh /tmp/install_cli.sh
 RUN chmod +x /tmp/install_cli.sh \

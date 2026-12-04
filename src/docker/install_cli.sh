@@ -1,6 +1,6 @@
 #!/bin/bash
-# install_cli.sh TOOL — install claude-code and/or opencode-ai.
-# TOOL = claude | opencode | both (default: both).
+# install_cli.sh TOOL — install claude-code or opencode-ai.
+# TOOL = claude | opencode.
 # Reads INSTALL_BROWSING from the env (Dockerfile sources llm-docker.conf
 # before calling us) to decide whether to bake the hyperframes Claude skill.
 #
@@ -11,7 +11,7 @@
 # the container's throwaway layer — its "Restart to apply" never survives.
 # Hence @latest rather than skip-if-present; npm is a near no-op when current.
 set -e
-TOOL="${1:-both}"
+TOOL="${1:?usage: install_cli.sh claude|opencode}"
 
 _is_true() {
     case "${1,,}" in
@@ -21,7 +21,7 @@ _is_true() {
 }
 
 case "$TOOL" in
-    opencode|both)
+    opencode)
         if command -v opencode >/dev/null 2>&1; then
             echo "[CLI] opencode $(opencode --version 2>/dev/null | head -1) present — updating to latest"
         fi
@@ -30,7 +30,7 @@ case "$TOOL" in
 esac
 
 case "$TOOL" in
-    claude|both)
+    claude)
         if command -v claude >/dev/null 2>&1; then
             echo "[CLI] claude $(claude --version 2>/dev/null | head -1) present — updating to latest"
         fi

@@ -28,10 +28,12 @@ import argparse
 import datetime as _dt
 import os
 import shutil
+import re
 import signal
 import hashlib
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -53,7 +55,36 @@ else:
     def _titlebar(text):  # ywizz purple chip, dark bold text, filled to edge
         return f"\033[48;5;177m\033[38;5;16;1m {text} \033[K\033[0m\n"
 
-CLEAR = "\033[2J\033[H"
+HOME = "\033[H"
+CLEAR_ALL = "\033[2J\033[3J\033[H"   # screen + scrollback (iTerm reflows old lines into it)
+_ANSI_RE = re.compile(r"\033\[[0-9;]*[A-Za-z]")
+
+
+def clip(line: str, cols: int) -> str:
+    """Cut `line` to `cols` visible cells, keeping its colour codes, so a
+    narrow pane shows a clean edge instead of a wrapped second line."""
+    out, seen, i = [], 0, 0
+    while i < len(line):
+        m = _ANSI_RE.match(line, i)
+        if m:
+            out.append(m.group())
+            i = m.end()
+            continue
+        if seen >= cols:
+            i += 1
+            continue
+        out.append(line[i])
+        seen += 1
+        i += 1
+    return "".join(out) + RST
+
+
+def frame(rendered: str) -> str:
+    """Repaint in place: each line overwrites the old one and clears its
+    tail, then everything below is cleared — no blank flash between frames."""
+    cols = shutil.get_terminal_size((40, 20)).columns
+    lines = [clip(ln, cols) for ln in rendered.split("\n")]
+    return HOME + "\033[K\n".join(lines) + "\033[K\033[J"
 
 # Per-project color, deterministic from the name so a project keeps the same
 # color across refreshes. Applied to the name + sparkline only (stats stay
@@ -74,10 +105,64 @@ def _project_palette_index(name: str):
     return PALETTE[int(hashlib.md5(name.encode()).hexdigest(), 16) % len(PALETTE)]
 
 
+CONF_FILE = Path(__file__).resolve().parent / "llm-docker.conf"
+# Window 2, 3, 4, 5 of the same project: darker, brighter, darker, brighter
+# (negative = toward black, positive = toward white). Window 6+ repeats 2-5.
+# The companion's Settings preview (TabColors.swift) uses the same numbers.
+WINDOW_SHADES = (-0.25, 0.25, -0.45, 0.45)
+
+
+def tab_colors() -> dict[str, tuple[int, int, int]]:
+    """TAB_COLORS from llm-docker.conf: "project=#rrggbb …" → {project: rgb}."""
+    try:
+        lines = CONF_FILE.read_text(encoding="utf-8").splitlines()
+    except OSError as e:
+        sys.stderr.write(f"Error: cld-status: cannot read {CONF_FILE}: {e}\n")
+        return {}
+    out: dict[str, tuple[int, int, int]] = {}
+    for line in lines:
+        if not line.startswith("TAB_COLORS="):
+            continue
+        for pair in line.split("=", 1)[1].strip().strip("\"'").split():
+            name, _, hexval = pair.partition("=")
+            hexval = hexval.lstrip("#")
+            if name and len(hexval) == 6:
+                try:
+                    out[name] = (int(hexval[0:2], 16), int(hexval[2:4], 16), int(hexval[4:6], 16))
+                except ValueError:
+                    sys.stderr.write(f"Error: cld-status: bad TAB_COLORS entry {pair!r}\n")
+    return out
+
+
+def project_rgb(name: str):
+    """The project's color: its TAB_COLORS entry, else one picked from its name
+    (md5, so it never changes between launches). None when unknown/NO_COLOR."""
+    listed = tab_colors().get(name)
+    if listed:
+        return listed
+    idx = _project_palette_index(name)
+    return _xterm256_rgb(idx) if idx is not None else None
+
+
+def shade(rgb: tuple[int, int, int], window: int) -> tuple[int, int, int]:
+    """The color for the Nth window of the same project."""
+    if window <= 1:
+        return rgb
+    f = WINDOW_SHADES[(window - 2) % len(WINDOW_SHADES)]
+    if f < 0:
+        return tuple(round(c * (1 + f)) for c in rgb)  # type: ignore[return-value]
+    return tuple(round(c + (255 - c) * f) for c in rgb)  # type: ignore[return-value]
+
+
 def project_color(name: str) -> str:
-    """Stable per-project ANSI color picked from PALETTE by hashing the name.
-    md5 (not Python's randomized hash) keeps the choice consistent across runs
-    and spreads short names evenly. Empty string when NO_COLOR or no name."""
+    """Per-project ANSI text color: the TAB_COLORS entry (true color) or one
+    picked from PALETTE by hashing the name. md5 (not Python's randomized hash)
+    keeps the choice consistent across runs. Empty when NO_COLOR or no name."""
+    if not PALETTE or not name:
+        return ""
+    listed = tab_colors().get(name)
+    if listed:
+        return "\033[38;2;{};{};{}m".format(*listed)
     idx = _project_palette_index(name)
     return f"\033[38;5;{idx}m" if idx is not None else ""
 
@@ -93,14 +178,14 @@ def _xterm256_rgb(idx: int) -> tuple:
     return (levels[i // 36], levels[(i // 6) % 6], levels[i % 6])
 
 
-def iterm_tab_color(name: str) -> str:
+def iterm_tab_color(name: str, window: int = 1) -> str:
     """iTerm2 tab-color control sequences tinting the tab with the project's
-    own hue (same one cld-status uses) — so the main Claude pane is always
-    color-coded by project. Empty string when NO_COLOR / unknown."""
-    idx = _project_palette_index(name)
-    if idx is None:
+    color (TAB_COLORS, else picked from its name), shaded for its Nth window,
+    so every tab is color-coded by project. Empty string when unknown."""
+    rgb = project_rgb(name)
+    if rgb is None:
         return ""
-    r, g, b = _xterm256_rgb(idx)
+    r, g, b = shade(rgb, window)
     esc = "\033]6;1;bg;{};brightness;{}\a"
     return esc.format("red", r) + esc.format("green", g) + esc.format("blue", b)
 
@@ -137,7 +222,7 @@ def list_cld_containers() -> list[tuple[str, str, str, str]]:
             elif kv.startswith("llm-docker-tool="):
                 tool_label = kv.split("=", 1)[1]
         # Containers started before the tool label existed still get tagged,
-        # from their name (ocd: llm-docker-opencode-<pid>, cld: claude-<pid>).
+        # from their name (opencode-PROJECT-PORT / claude-PROJECT-PORT).
         if not tool_label:
             tool_label = "opencode" if "opencode" in name else "claude"
         containers.append((cid, project, created_at, "ocd" if tool_label == "opencode" else "cld"))
@@ -375,6 +460,50 @@ def render(
     return "".join(out)
 
 
+# ── pane height ───────────────────────────────────────────────────────
+# The launcher opens this pane at the right height already (`--rows`). When
+# the line count changes later (a container starts or stops) the pane is
+# re-fitted via iTerm's Python API: dividers move, the window doesn't.
+# One fit per line count: if iTerm lands a row off, that is accepted, because
+# fitting again on every resize makes the window and pane fight each other.
+# After FIT_MAX_FAILS refused attempts in a row it stops asking.
+ITERM_LAYOUT = Path(__file__).resolve().parent / "builder-api" / "iterm_layout.py"
+ITERM_PY = Path.home() / ".llm-docker" / "iterm-venv" / "bin" / "python"
+FIT_LOG = Path(__file__).resolve().parent.parent / "logs" / "iterm-layout.log"
+FIT_MAX_FAILS = 3
+_fit_proc: Optional[subprocess.Popen] = None
+_fit_fails = 0
+_fit_lines = 0   # line count the last fit was asked for
+
+
+def fit_pane(lines: int) -> None:
+    global _fit_proc, _fit_fails, _fit_lines
+    session = os.environ.get("ITERM_SESSION_ID")
+    if not session or not ITERM_PY.exists() or _fit_fails >= FIT_MAX_FAILS:
+        return
+    if _fit_proc is not None:
+        if _fit_proc.poll() is None:
+            return  # previous fit still running
+        _fit_fails = 0 if _fit_proc.returncode == 0 else _fit_fails + 1
+        _fit_proc = None
+        if _fit_fails >= FIT_MAX_FAILS:
+            with FIT_LOG.open("a") as log:
+                log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} WARNING cld-status: "
+                          f"pane fitting stopped after {FIT_MAX_FAILS} failures\n")
+            return
+    have = shutil.get_terminal_size((40, 20)).lines
+    if have == lines or lines == _fit_lines:
+        return
+    _fit_lines = lines
+    FIT_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with FIT_LOG.open("a") as log:
+        log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} INFO cld-status: fit {have} → {lines} rows\n")
+    _fit_proc = subprocess.Popen(
+        [str(ITERM_PY), str(ITERM_LAYOUT), "fit", "--session", session, "--rows", str(lines)],
+        stdout=subprocess.DEVNULL, stderr=FIT_LOG.open("a"),
+    )
+
+
 # ── main loop ─────────────────────────────────────────────────────────
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(
@@ -382,12 +511,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     ap.add_argument("--interval", type=float, default=SAMPLE_INTERVAL_S,
                     help="poll interval in seconds (default 5)")
+    ap.add_argument("--rows", action="store_true",
+                    help="print how many rows the panel needs right now and exit")
     ap.add_argument("--tab-color", metavar="PROJECT",
                     help="print the iTerm tab-color escape for PROJECT and exit")
+    ap.add_argument("--window", type=int, default=1,
+                    help="with --tab-color: which window of that project this is (1 = first)")
     args = ap.parse_args(argv)
 
     if args.tab_color is not None:
-        sys.stdout.write(iterm_tab_color(args.tab_color))
+        sys.stdout.write(iterm_tab_color(args.tab_color, args.window))
         sys.stdout.flush()
         return 0
 
@@ -395,22 +528,38 @@ def main(argv: Optional[list[str]] = None) -> int:
         sys.stderr.write(f"{R}cld-status: docker not on PATH{RST}\n")
         return 2
 
+    if args.rows:
+        print(render(list_cld_containers(), {}, {}, 0, 0).rstrip("\n").count("\n") + 1)
+        return 0
+
     # Per-container history: cpu samples + previous net counters (for rates).
     cpu_history: dict[str, deque] = {}
     last_net: dict[str, dict] = {}    # cid -> {rx, tx, ts}
 
     def _exit(_signum, _frame):
-        sys.stdout.write(f"\n{D}cld-status: exiting{RST}\n")
+        sys.stdout.write(f"\033[?25h\n{D}cld-status: exiting{RST}\n")
         sys.stdout.flush()
         sys.exit(0)
 
     signal.signal(signal.SIGINT, _exit)
     signal.signal(signal.SIGTERM, _exit)
 
-    # Clear screen + scrollback once on start so the pane begins clean (the
-    # per-render CLEAR below only wipes the visible screen, not scrollback).
-    sys.stdout.write("\033[2J\033[3J\033[H")
+    # Resize → wake the loop and repaint from the last sample right away
+    # (no new docker poll, which takes a second or two).
+    resized = threading.Event()
+    signal.signal(signal.SIGWINCH, lambda _s, _f: resized.set())
+
+    def draw(containers, stats, chrm, play) -> None:
+        rendered = render(containers, stats, cpu_history, chrm, play).rstrip("\n")
+        sys.stdout.write(frame(rendered))
+        sys.stdout.flush()
+        fit_pane(rendered.count("\n") + 1)
+
+    # Clear screen + scrollback once on start, and hide the cursor (nothing
+    # is typed in this pane). Frames then repaint in place.
+    sys.stdout.write(CLEAR_ALL + "\033[?25l")
     sys.stdout.flush()
+    draw(list_cld_containers(), {}, 0, 0)
 
     while True:
         containers = list_cld_containers()
@@ -445,13 +594,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             cpu_history.pop(dead, None)
             last_net.pop(dead, None)
 
-        rendered = render(
-            containers, stats, cpu_history, chrm, play
-        )
-        sys.stdout.write(CLEAR + rendered)
-        sys.stdout.flush()
+        draw(containers, stats, chrm, play)
 
-        time.sleep(args.interval)
+        # Between polls, repaint at once on every resize (after a short
+        # settle so a drag doesn't repaint dozens of times).
+        while resized.wait(args.interval):
+            time.sleep(0.12)
+            resized.clear()
+            sys.stdout.write(CLEAR_ALL)
+            draw(containers, stats, chrm, play)
 
 
 if __name__ == "__main__":

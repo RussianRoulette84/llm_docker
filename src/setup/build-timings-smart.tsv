@@ -1,0 +1,33 @@
+18	[CLI] opencode #.#.# present — updating to latest
+3	[DEVPACK] refreshing apt cache...
+7	[DEVPACK] RUBY group
+1	[DEVPACK] CPP group
+1	[DEVPACK] LLVM_CLANG group
+0	[DEVPACK] NS group already installed — skipping
+2	[DEVPACK] MEDIA group
+1	[DEVPACK] QUAKE group
+13	[DEVPACK] BROWSING group
+0	[DEVPACK] BROWSING → Playwright chromium already cached — skipping
+0	[DEVPACK] PHP #.# already installed — skipping apt
+0	[DEVPACK] composer already installed — skipping
+0	[DEVPACK] PHP → envoy already installed — skipping
+3	[DEVPACK] RUST group
+14	[DEVPACK] installing rustup (stable toolchain)...
+1	[DEVPACK] RUST → component rustfmt
+3	[DEVPACK] RUST → component clippy
+3	[DEVPACK] RUST → component rust-src
+2	[DEVPACK] RUST → component rust-analyzer
+7	[DEVPACK] RUST → target wasm#-unknown-unknown
+2	[DEVPACK] RUST → installing cargo-binstall (prebuilt fetcher)
+2	[DEVPACK] RUST → rust-script
+4	[DEVPACK] RUST → cargo-nextest
+1	[DEVPACK] RUST → cargo-watch
+2	[DEVPACK] RUST → cargo-edit
+1	[DEVPACK] RUST → cargo-audit
+4	[DEVPACK] RUST → trunk
+0	[DEVPACK] RUST → rustc #.#.# (#ddd# #-#-#)
+4	[DEVPACK] SSH group
+1	[DEVPACK] installing tmux (base package for all tmux modes)...
+0	[DEVPACK] litestream already installed — skipping
+0	[DEVPACK] done
+101	wall

@@ -30,14 +30,28 @@
 -- banner.py detects the column count and switches to a compact line
 -- format below ~70 cols.
 
-on appExists(appPath)
+-- True when iTerm2 is installed anywhere: Spotlight finds it by bundle id,
+-- so a copy tucked into an /Applications subfolder counts too.
+on itermInstalled()
     try
-        do shell script "test -d " & quoted form of appPath
+        do shell script "mdfind \"kMDItemCFBundleIdentifier == 'com.googlecode.iterm2'\" | head -1 | grep -q ."
         return true
     on error
         return false
     end try
-end appExists
+end itermInstalled
+
+-- Type `cmd` into a fresh panel. A new shell can end up with a stray byte
+-- on its input line (shown as `?`, so zsh says "no matches found: ?…").
+-- Ctrl+U first, sent on its own, wipes the line so only the command runs.
+on typeCmd(sess, cmd)
+    tell application "iTerm"
+        tell sess
+            write text (character id 21) newline no
+            write text cmd
+        end tell
+    end tell
+end typeCmd
 
 -- Find an existing iTerm session whose name matches `title`. Returns
 -- the session record or `missing value` if not present.
@@ -153,14 +167,12 @@ on run argv
     if (count of argv) >= 9 then
         set shareViewCmd to item 9 of argv
     end if
-    -- Optional 10th arg: iTerm window id of the CALLER (captured by the
-    -- launcher before any slow work). Panes always split in THAT window,
-    -- even if the user switches windows mid-spawn (otherwise the new
-    -- panes land in whichever window is frontmost = dup panels elsewhere).
-    -- Empty = fall back to the current window.
-    set originWinId to ""
+    -- Optional 10th arg: unique id of the CALLER's iTerm session (the
+    -- uuid part of its $ITERM_SESSION_ID). Panes split off exactly that
+    -- tab, even if another window or tab is in front by now.
+    set originSessId to ""
     if (count of argv) >= 10 then
-        set originWinId to item 10 of argv
+        set originSessId to item 10 of argv
     end if
     -- Optional 11th arg: path for the shared daemon log. The owner pane's
     -- command gets a BUILDER_API_LOG env prefix so run-local.sh mirrors
@@ -194,13 +206,10 @@ on run argv
         set reuseCmd to "lsof -ti :" & portStr & " 2>/dev/null | xargs -r kill 2>/dev/null; sleep 0.4; clear; " & cmd
     end if
 
-    -- Pane width in COLUMNS, not pixels — iTerm multiplies by the
-    -- profile's font size, so a user with a larger font sees a wider
-    -- pixel pane than the col count alone implies. 40 cols keeps the
-    -- right pane at ~23% of a typical 1500-px-wide screen at Yaro's
-    -- font size; banner.py clamps its box (BOX_WIDTH=61) to whatever
-    -- the actual pane width turns out to be.
-    set winCols to 40
+    -- Width in COLUMNS of the separate panel window (new-window mode
+    -- only). Same 62 columns as
+    -- the split column, so the api box and its job list fit.
+    set winCols to 62
 
     -- REUSE: prefer finding the pane by the daemon's actual tty (works
     -- even after the iTerm session's name got overwritten — e.g. you
@@ -238,54 +247,41 @@ on run argv
 
     set paneTtys to {}
     if mode is "split" then
-        -- Split the current iTerm window left/right and narrow the new right
-        -- column to winCols. Setting a session's columns resizes the OUTER
-        -- window, so we snapshot the window first and put it back after — once,
-        -- verified, at the very end. Nothing else may resize the window after
-        -- this point (cld-status used to, every few seconds, which is what made
-        -- the restore look broken).
+        -- Used only when iTerm's Python API is off (iterm_layout.py panels
+        -- is the normal path). Split the caller's pane left/right and stack
+        -- the panels on the right, unsized: AppleScript can only size a pane
+        -- by resizing the whole window.
         tell application "iTerm"
-            activate
-            -- Bind the caller's window NOW (before any slow splits/delays):
-            -- the origin id was captured up front so a window switch
-            -- mid-spawn can't redirect the new panes elsewhere.
-            set targetWin to current window
-            if originWinId is not "" then
-                try
-                    set winIdNum to originWinId as integer
-                    repeat with w in windows
-                        if id of w is winIdNum then
-                            set targetWin to w
-                            exit repeat
-                        end if
+            -- Bind the caller's own session + window before any slow work.
+            -- No `activate` and no "current window": focus may already be
+            -- somewhere else, and the panes must not follow it.
+            set targetWin to missing value
+            set sourceSession to missing value
+            if originSessId is not "" then
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        repeat with s in sessions of t
+                            if unique id of s is originSessId then
+                                set targetWin to w
+                                set sourceSession to s
+                            end if
+                        end repeat
                     end repeat
-                end try
+                end repeat
             end if
+            if sourceSession is missing value then error "caller's iTerm session " & originSessId & " not found"
             tell targetWin
-                set origBounds to bounds
-                set sourceSession to current session
                 if statusCmd is not "" then
                     -- TOP-RIGHT: status pane created and written FIRST.
                     -- Same proven pattern: write IMMEDIATELY after split,
                     -- before any other operations touch other panes.
                     tell sourceSession
-                        set rightPane to (split vertically with default profile)
+                        set rightPane to (split vertically with profile "llm-docker panel")
                     end tell
-                    -- Settle delay BEFORE the first write (placed outside the
-                    -- session tell, like the 0.5 below). Each new terminal runs
-                    -- a Matrix intro animation whose terminal output otherwise
-                    -- lands in front of the command as `?exec` (zsh: no matches
-                    -- found). 2.5s lets the animation finish before we type.
-                    delay 2.5
                     tell rightPane
-                        try
-                            set columns to winCols
-                        end try
                         set name to "cld-status"
-                        write text statusCmd
+                        my typeCmd(rightPane, statusCmd)
                     end tell
-
-                    delay 0.5
 
                     -- BOTTOM-RIGHT: builder-api pane. Split rightPane
                     -- horizontally; new pane appears below. Write text
@@ -299,11 +295,11 @@ on run argv
                     if shareDaemon and shareViewCmd is not "" then set apiCmd to shareViewCmd
                     if apiCmd is not "" then
                         tell rightPane
-                            set bottomPane to (split horizontally with default profile)
+                            set bottomPane to (split horizontally with profile "llm-docker panel")
                         end tell
                         tell bottomPane
                             set name to sessionTitle
-                            write text apiCmd
+                            my typeCmd(bottomPane, apiCmd)
                         end tell
                     end if
 
@@ -311,20 +307,19 @@ on run argv
                     -- builder-api pane. Write IMMEDIATELY after the split, same
                     -- proven pattern as the panes above.
                     if verboseCmd is not "" then
-                        delay 0.5
                         tell bottomPane
-                            set verbosePane to (split horizontally with default profile)
+                            set verbosePane to (split horizontally with profile "llm-docker panel")
                         end tell
                         tell verbosePane
                             set name to "verbose"
-                            write text verboseCmd
+                            my typeCmd(verbosePane, verboseCmd)
                         end tell
                     end if
 
                 else if cmd is not "" then
                     -- Single-pane HEAD code path (no status pane).
                     tell sourceSession
-                        set rightPane to (split vertically with default profile)
+                        set rightPane to (split vertically with profile "llm-docker panel")
                     end tell
                     tell rightPane
                         set name to sessionTitle
@@ -332,15 +327,8 @@ on run argv
                     end tell
                 end if
 
-                -- Put the window back exactly as we found it. Once, after all
-                -- pane work has settled, then verified — iTerm applies pane
-                -- geometry asynchronously and can land a frame late.
-                delay 0.3
-                try
-                    set bounds to origBounds
-                    delay 0.15
-                    if bounds is not origBounds then set bounds to origBounds
-                end try
+                -- Typing must land in Claude/OpenCode, not a side panel.
+                tell sourceSession to select
 
                 -- Hand the caller the ttys of the panes we just made. Teardown
                 -- kills what runs on them, which closes the panes — no second
@@ -381,7 +369,7 @@ on run argv
     -- we're NOT already inside iTerm — split mode lets iTerm size by
     -- columns). Scales with winCols: ~9.5 px per column at the default
     -- profile + a small constant for chrome/padding.
-    set winW to 510
+    set winW to 600
     set winX to screenRight - winW
     set winY to screenTop
     -- Menu bar buffer: desktop bounds reportedly already exclude it, but
@@ -389,10 +377,10 @@ on run argv
     -- visible either way.
     if winY < 24 then set winY to 24
 
-    if appExists("/Applications/iTerm.app") then
+    if itermInstalled() then
         tell application "iTerm"
             activate
-            set newWindow to (create window with default profile)
+            set newWindow to (create window with profile "llm-docker panel")
             set bounds of newWindow to {winX, winY, screenRight, screenBottom}
             tell current session of newWindow
                 try

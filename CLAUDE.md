@@ -76,6 +76,8 @@ HOLY RULE = **ABSOLUTELY NO EXCEPTIONS BREAKING THE RULE**
 
 - **Host TOML update rule**: when Yaro pastes a host config file (`~/.llm-docker/api_config/*.toml`), edit the repo copy under `src/builder-api/api_config/` so it matches his file plus the change, then hand back ONE `cp -f` overwrite command. Never append/sed/patch the host file in place, and never make a backup copy.
 
+- **Alias-proof overwrite rule**: any overwrite command handed to Yaro uses `\cp -f` (backslash bypasses his `cp -i` alias) so it force-overwrites silently and never asks him to press `y`.
+
 - **Security-onion rule**: keep imperfect safety layers if they cost nothing — don't nag about theoretical bypasses. See `feedback_security_onion_layers` memory for the full rule.
 
 ---

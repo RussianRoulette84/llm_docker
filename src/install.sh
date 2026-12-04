@@ -2,7 +2,7 @@
 # llm-docker installer
 #
 # One-liner:
-#   bash <(curl -fsSL https://raw.githubusercontent.com/RussianRoulette84/llm-docker/master/src/install.sh)
+#   bash <(curl -fsSL https://raw.githubusercontent.com/yaro-slav-it/llm-docker/master/src/install.sh)
 #
 # Or from cloned repo:
 #   ./src/install.sh
@@ -10,7 +10,7 @@
 set -e
 case "${BASH:-}" in *bash) ;; *) exec /bin/bash "$0" "$@" ;; esac
 
-REPO_URL="https://github.com/RussianRoulette84/llm-docker.git"
+REPO_URL="https://github.com/yaro-slav-it/llm-docker.git"
 
 # Bootstrap — clone the repo if we were run via curl/pipe (not inside the repo).
 if [ ! -f "$(dirname "$0")/Dockerfile" ] 2>/dev/null; then
@@ -31,10 +31,22 @@ if [ ! -f "$(dirname "$0")/Dockerfile" ] 2>/dev/null; then
         echo "  Cloning llm-docker to $INSTALL_DIR..."
         git clone "$REPO_URL" "$INSTALL_DIR"
     fi
-    exec "$INSTALL_DIR/src/install.sh"
+    exec "$INSTALL_DIR/src/install.sh" "$@"
 fi
 
 SCRIPT_DIR="$( cd "$( dirname "$( realpath "${BASH_SOURCE[0]}" )" )" && pwd )"
+
+# Flags. --skip-build: never build/rebuild the Docker image (step 10) — handy
+# when re-running the installer to test other steps.
+SKIP_BUILD=0
+for _arg in "$@"; do
+    case "$_arg" in
+        --skip-build) SKIP_BUILD=1 ;;
+        -h|--help) printf 'Usage: install.sh [--skip-build]\n'; exit 0 ;;
+        *) printf 'install.sh: unknown flag %s (try --help)\n' "$_arg" >&2; exit 1 ;;
+    esac
+done
+unset _arg
 
 # Tracks whether any build-time flag (SSH on/off, INSTALL_*) was changed in this
 # run. If the image already exists AND this is set, step 9 will offer a rebuild.
@@ -83,19 +95,18 @@ _update_kv() {
         *"/.env") chmod 600 "$FILE" 2>/dev/null || true ;;
     esac
 }
-_update_env_var()  { _update_kv "$1" "$2" "$SCRIPT_DIR/.env"; }
+# Vault mode never writes .env: new secret values stay in memory (_VAULT_VAL_<KEY>)
+# and step 99 prints them as a paste-ready block for the KeePassXC entry.
+_update_env_var() {
+    if [ "${GORILLA_ENABLED:-false}" = true ]; then
+        printf -v "_VAULT_VAL_$1" '%s' "$2"
+        return 0
+    fi
+    _update_kv "$1" "$2" "$SCRIPT_DIR/.env"
+}
 _update_conf_var() { _update_kv "$1" "$2" "$SCRIPT_DIR/llm-docker.conf"; }
 
-_mask_secret() {
-    local V="$1"
-    if [ "${#V}" -le 4 ]; then
-        printf '%s' "$V"
-    else
-        printf '****%s' "${V: -4}"
-    fi
-}
-
-# --- LLM-DOCKER banner (blue gradient, animated 1 cycle) ---
+# --- LLM-DOCKER banner (static blue gradient) ---
 show_llm-docker_banner() {
     local W=52
     # Single source of truth — see src/ascii/llm-docker.txt.
@@ -110,7 +121,7 @@ show_llm-docker_banner() {
     local palette=("$C1" "$C2" "$C3" "$C4" "$C5" "$C6" "$C7")
     local p_len=${#palette[@]}
     local num_lines=${#lines[@]}
-    # Sample final (post-animation) colors evenly from the palette so the
+    # Sample colors evenly from the palette so the
     # gradient scales with any row count in llm-docker.txt.
     local final_colors=()
     local _i _idx _denom=$(( num_lines > 1 ? num_lines - 1 : 1 ))
@@ -119,28 +130,12 @@ show_llm-docker_banner() {
         final_colors+=("${palette[$_idx]}")
     done
     printf "\n"
-    # Animate 1 cycle when we have a TTY and not in auto-yes mode
-    if [ -t 1 ] && [ -z "${INSTALL_AUTO_YES:-}" ]; then
-        printf "\033[?25l"
-        local frame=0 r c idx
-        while [ "$frame" -lt "$p_len" ]; do
-            for (( r=0; r<num_lines; r++ )); do
-                idx=$(( (r + frame) % p_len ))
-                c="${palette[$idx]}"
-                center_ascii "${c}${lines[$r]}${RESET}" "$W"
-            done
-            printf "\033[%dA" "$num_lines"
-            sleep 0.04
-            frame=$((frame + 1))
-        done
-        printf "\033[?25h"
-    fi
     local r
     for (( r=0; r<num_lines; r++ )); do
         center_ascii "${final_colors[$r]}${lines[$r]}${RESET}" "$W"
     done
     printf "\n"
-    center_ascii "${DIM}${C4}— docker installer ·${RESET} ${secondary_accent}$(llm-docker_version)${RESET} ${DIM}${C4}—${RESET}" 30
+    center_ascii "${DIM}${C4}— docker installer ·${RESET} ${secondary_accent}$(boot_version)${RESET} ${DIM}${C4}—${RESET}" 30
     printf "\n"
 }
 
@@ -154,9 +149,9 @@ _log_silent INSTALL "===== install.sh session started @ $(date '+%Y-%m-%d %H:%M:
 # ── Steps ────────────────────────────────────────────────────────────────────
 # Split into install.d/ for readability. Sourced (NOT subshelled) in order so
 # they share one scope — later steps read vars set by earlier ones.
-for _step_file in 01-docker 02-dirs 03-env 04-workspace 05-apikeys \
+for _step_file in 00-vault 01-docker 02-dirs 03-env 04-workspace 05-apikeys \
                   06a-ssh-inbound 06b-ssh-outbound \
-                  07-builderapi 08-tmux 09-devpacks 10-image 11-link 99-complete; do
+                  07-builderapi 08-tmux 09-devpacks 10-image 11-link 12-companion 99-complete; do
     if [ ! -f "$SCRIPT_DIR/install.d/${_step_file}.sh" ]; then
         printf 'install.sh: missing step install.d/%s.sh — broken install?\n' "$_step_file" >&2
         exit 1

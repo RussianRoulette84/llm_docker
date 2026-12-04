@@ -23,6 +23,7 @@ import re
 import signal
 import sys
 import time
+from collections import deque
 
 # Import the daemon's client + banner (palette, _classify, _event_view) the
 # same way the daemon modules find each other — by putting builder-api/ on the
@@ -31,6 +32,7 @@ _HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(_HERE, "builder-api"))
 import client          # noqa: E402
 import banner as B     # noqa: E402
+from verbose_color import color_json, color_line  # noqa: E402
 
 # cld-verbose runs on the HOST (in an iTerm pane), so the daemon is reachable at
 # 127.0.0.1 — NOT host.docker.internal (that default is the in-CONTAINER view).
@@ -45,8 +47,14 @@ _IND = "  "   # response/body/log lines nest under the request line
 def out(s: str) -> None:
     if NO_COLOR:
         s = _ANSI.sub("", s)
-    sys.stdout.write(s)
-    sys.stdout.flush()
+    with B.OUT_LOCK:
+        sys.stdout.write(s)
+        sys.stdout.flush()
+
+
+# Last messages, replayed after a resize so the console redraws at the new
+# width instead of leaving iTerm's reflowed half-lines behind.
+_HISTORY: deque = deque(maxlen=300)
 
 
 def _status_color(status: int) -> str:
@@ -89,7 +97,7 @@ def render_http_call(rec: dict) -> None:
     out(f"{_IND}{sc}← {status}{B.RST}\n")
     if body:
         for line in body.splitlines():
-            out(f"{_IND}{B.GREY}{line}{B.RST}\n")
+            out(f"{_IND}{color_json(line)}\n")
     out("\n")   # blank separator between entries
 
 
@@ -111,10 +119,15 @@ def render_event(rec: dict) -> None:
 
 
 def render_log(alias: str, line: str) -> None:
-    out(f"{_IND}{B.GREY}│ {line}{B.RST}\n")
+    out(f"{_IND}{B.C7}│{B.RST} {color_line(line)}\n")
 
 
 def on_message(obj: dict) -> None:
+    _HISTORY.append(obj)
+    _render(obj)
+
+
+def _render(obj: dict) -> None:
     t = obj.get("type")
     if t == "event":
         render_event(obj.get("record") or {})
@@ -160,16 +173,24 @@ def _header(project: str) -> None:
 
 def main() -> int:
     def _exit(_s, _f):
-        out(f"\n{B.C6}cld-verbose: exiting{B.RST}\n")
+        out(f"{B.SHOW_CURSOR}\n{B.C6}cld-verbose: exiting{B.RST}\n")
         sys.exit(0)
     signal.signal(signal.SIGINT, _exit)
     signal.signal(signal.SIGTERM, _exit)
 
     # Clear screen + scrollback on start so the pane begins clean.
-    out("\033[2J\033[3J\033[H")
+    out(B.CLEAR_ALL + B.HIDE_CURSOR)
     project = _discover_project()
     aliases = _discover_log_aliases()
     _header(project)
+
+    def _redraw() -> None:
+        out(B.CLEAR_ALL)
+        _header(project)
+        for obj in list(_HISTORY):
+            _render(obj)
+
+    B.on_resize(_redraw)
     if not client.DEFAULT_PASSWORD:
         out(f"{B.YELLOW}⚠ BUILDER_API_P4SS not set — /ws auth will be refused. "
             f"Export it in this shell to see traffic.{B.RST}\n")

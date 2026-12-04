@@ -54,9 +54,9 @@ grep -q '^IS_S3C_GORILLA_ENABLED=true' "$SCRIPT_DIR/../llm-docker.conf" 2>/dev/n
 if [ -n "${BUILDER_API_P4SS:-}" ]; then
     export LLM_DOCKER_ENV_GORILLA=1
     ENV_SRC="parent"
-elif [ -z "${LLM_DOCKER_ENV_GORILLA:-}" ] \
-     && command -v env-gorilla >/dev/null 2>&1 \
-     && { [ "${USER:-}" = "yaro" ] || [ ! -f "$SCRIPT_DIR/../.env" ] || [ "$_gorilla_on" = true ]; }; then
+elif [ -z "${LLM_DOCKER_ENV_GORILLA:-}" ] && command -v env-gorilla >/dev/null 2>&1; then
+    # Vault only: with env-gorilla installed it is the one source of secrets,
+    # whoever runs this and whatever .env files lie around.
     export LLM_DOCKER_ENV_GORILLA=1
     if [ -n "$PROJECT_NAME" ] && [ "$PROJECT_NAME" != "llm-docker" ]; then
         _profiles="llm-docker,$PROJECT_NAME"

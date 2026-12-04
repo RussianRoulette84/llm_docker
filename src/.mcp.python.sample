@@ -1,7 +1,7 @@
 {
   "_comment": "Sample .mcp.json. Copy to your project root as .mcp.json and edit.",
   "_playwright_note": "Uses system chromium via --executable-path because Playwright's default chrome-for-testing channel has no Linux arm64 build. --no-sandbox is safe here because the llm-docker container is already cap_drop+no-new-privileges sandboxed.",
-  "_builder_api_note": "BUILDER_API_PASSWORD is forwarded to the docker/ops/logs MCP servers so they can hit the host-side builder-api without env hunting. Pulled from your shell (env-gorilla, .env, or wherever you set it).",
+  "_builder_api_note": "BUILDER_API_P4SS is forwarded to the docker/ops/logs MCP servers so they can hit the host-side builder-api without env hunting. Pulled from your shell (env-gorilla, .env, or wherever you set it).",
   "mcpServers": {
     "playwright": {
       "command": "node",
@@ -19,7 +19,7 @@
       "command": "node",
       "args": ["./scripts/mcp/logs-server/index.js"],
       "env": {
-        "BUILDER_API_PASSWORD": "${BUILDER_API_PASSWORD}",
+        "BUILDER_API_P4SS": "${BUILDER_API_P4SS}",
         "BUILDER_API_HOST": "host.docker.internal",
         "BUILDER_API_PORT": "6666"
       }
@@ -28,7 +28,7 @@
       "command": "node",
       "args": ["./scripts/mcp/ops-server/index.js"],
       "env": {
-        "BUILDER_API_PASSWORD": "${BUILDER_API_PASSWORD}",
+        "BUILDER_API_P4SS": "${BUILDER_API_P4SS}",
         "BUILDER_API_HOST": "host.docker.internal",
         "BUILDER_API_PORT": "6666"
       }

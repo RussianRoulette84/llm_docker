@@ -165,6 +165,8 @@ setup_dirs() {
     mkdir -p "$HOME/.llm-docker/opencode/.config/opencode"
     mkdir -p "$HOME/.llm-docker/opencode/.local/share/opencode"
     mkdir -p "$HOME/.llm-docker/opencode/.cache/opencode"
+    # Screenshot companion app (Cmd+Shift+1) drops captures here; same path in-container.
+    mkdir -p "$HOME/.llm-docker/dropbox" "$HOME/.llm-docker/alerts" "$HOME/.llm-docker/state"
     # SSH host-key persistence. First run leaves it empty — setup-ssh.sh
     # generates keys inside the container on the mount, so the fingerprint
     # survives rebuilds.
@@ -228,10 +230,3 @@ _source_all_config() {
         done < "$f"
     done
 }
-
-# _llm-docker_image_for_tool TOOL — prints which image tag cld/ocd should
-# use for the given tool (claude|opencode|both). Resolution order:
-#   1. llm-docker-$TOOL:latest (tool-specific, if present)
-#   2. llm-docker:latest       (combined image from install.sh, if present)
-#   3. llm-docker-$TOOL:latest (default build target when nothing exists)
-# "both" always resolves to llm-docker:latest.

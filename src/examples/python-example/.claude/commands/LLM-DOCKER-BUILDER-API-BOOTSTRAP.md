@@ -103,7 +103,7 @@ Tell the user: "MCP servers shipped/refreshed. Run `cd scripts/mcp/logs-server &
 
 ### Phase 5 — `.env.example` + `.gitignore` (append-safe)
 
-`.env.example`: ensure the file contains `BUILDER_API_PASSWORD=` (add the
+`.env.example`: ensure the file contains `BUILDER_API_P4SS=` (add the
 line if missing; do not touch other lines).
 
 `.gitignore`: append any of the following lines that aren't already present:
@@ -171,7 +171,7 @@ NEXT STEPS — do these on your Mac, then `cld -a` from <PROJECT_DIR>:
         cd ../ops-server && npm install
         cd ../../..
 
-  3. Ensure BUILDER_API_PASSWORD is set on your shell — same value as
+  3. Ensure BUILDER_API_P4SS is set on your shell — same value as
      [defaults].password in the host toml.
 
   4. (Optional) For per-project secrets, copy .env.example to .env and

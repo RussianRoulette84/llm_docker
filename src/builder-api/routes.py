@@ -241,6 +241,28 @@ class RoutesMixin:
             "shard_paths": [str(p) for p in cfg.shard_paths],
         }
 
+    def _ep_config(self) -> tuple[int, dict]:
+        """Read-only dump of the CALLER'S OWN shard TOML file. The daemon
+        loads every project's shard into one view, so we must return only
+        the shard whose filename matches this project's name — never the
+        other projects' shards. No secrets live in the shard (those are in
+        env-gorilla), so the raw text is safe to return."""
+        cfg = self.app.cfg
+        own = [p for p in cfg.shard_paths if Path(p).stem == cfg.name]
+        shards: list[dict] = []
+        for p in own:
+            entry: dict = {"path": str(p)}
+            try:
+                entry["toml"] = Path(p).read_text(encoding="utf-8")
+            except OSError as e:
+                entry["error"] = str(e)
+            shards.append(entry)
+        return 200, {
+            "project": cfg.name,
+            "config_mtime": cfg.config_mtime,
+            "shards": shards,
+        }
+
     def _ep_build_status(self, query: dict) -> tuple[int, dict]:
         ids = query.get("id") or []
         if not ids:

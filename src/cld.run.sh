@@ -9,7 +9,8 @@ run_claude_container() {
 
     _tmux_nested_prompt
 
-    CONTAINER_NAME="claude-$$"
+    _llm_container_port CLD
+    CONTAINER_NAME="$(_llm_container_name claude "$WORKDIR")"
 
     _iterm_tag "Claude" "$WORKDIR"
 
@@ -33,6 +34,7 @@ run_claude_container() {
         fi
         [ -n "$WATCHDOG_PID" ] && kill "$WATCHDOG_PID" 2>/dev/null || true
         docker stop "$CONTAINER_NAME" >/dev/null 2>&1 || true
+        _companion_state_end "$CONTAINER_NAME"
         _teardown_builder_api
         _iterm_untag
     }
@@ -54,8 +56,14 @@ run_claude_container() {
         INIT_PROMPT=("Read ./CLAUDE.md in full and follow its instructions.")
     fi
     # recon / codeman are not claude itself and would choke on --settings.
+    # Hooks: SessionStart records this tab's chat; Stop, permission prompts,
+    # Claude's questions and plan approvals send an alert to the companion
+    # app (llm-alert). A sent prompt marks the session busy and Stop / a
+    # permission prompt marks it idle (llm-state, for "never sleep"). The
+    # status line also feeds the companion its context % and usage limits.
+    # Added on top of the user's own settings, which stay untouched.
     if [ "$TMUX_RECON" != true ] && [ "$TMUX_CODEMAN" != true ]; then
-        CLAUDE_FLAGS+=(--settings "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-docker-session-hook $_TS_SID_FILE_DOCKER\"}]}]}}")
+        CLAUDE_FLAGS+=(--settings "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-docker-session-hook $_TS_SID_FILE_DOCKER\"}]}],\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-state busy\"}]}],\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-alert finished\"},{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-state idle\"}]}],\"Notification\":[{\"matcher\":\"permission_prompt\",\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-alert needs_you\"},{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-state idle\"}]}],\"PreToolUse\":[{\"matcher\":\"AskUserQuestion|ExitPlanMode\",\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-alert needs_you\"}]}]},\"statusLine\":{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-statusline\"}}")
     fi
 
     # Deletion-safe mounts + stable identity (see setup.sh). Mounts the
@@ -73,14 +81,11 @@ run_claude_container() {
 
     # Session diagnostics. `-c` coming up empty was invisible before: nothing
     # said which folder Claude would look in, or whether anything was there.
-    _log CLD "Starting Claude sandbox in $DOCKER_WORKDIR..."
+    _log_silent CLD "Starting Claude sandbox in $DOCKER_WORKDIR..."
     _SESS_DIR="$(_dashed_session_dir "${CLAUDE_HOME:-$HOME/.llm-docker/claude}" "$DOCKER_WORKDIR")"
     _SESS_N=0
     [ -d "$_SESS_DIR" ] && _SESS_N=$(ls -1 "$_SESS_DIR"/*.jsonl 2>/dev/null | wc -l | tr -d ' ')
     _log_silent CLD "session lookup: continue=${CONTINUE_SESSION:-false} resume=${RESUME_SESSION:-none} slot=${SLOT:-none} flags=[${CLAUDE_FLAGS[*]}] dir=$_SESS_DIR files=$_SESS_N"
-    if [ "${CONTINUE_SESSION:-false}" = true ] && [ "$_SESS_N" -eq 0 ]; then
-        _log CLD WARNING "-c asked for, but this folder has no saved chats yet ($_SESS_DIR) — starting fresh."
-    fi
 
     # Background watchdog: survives CMD+Q / crashes
     # - Remembers which chat this tab is on WHILE it runs (read from the
@@ -107,18 +112,6 @@ run_claude_container() {
     WATCHDOG_PID=$!
     disown "$WATCHDOG_PID"
 
-    if [ -n "$SLOT" ]; then
-        if [ -n "$RESUME_SESSION" ]; then
-            _status "${GRN}[restore]${RST}" "slot ${CYN}$SLOT${RST}  session ${DIM}${RESUME_SESSION:0:8}...${RST}"
-        else
-            _status "${C2}[new]${RST}" "slot ${CYN}$SLOT${RST}"
-        fi
-        _status ">" "$DOCKER_WORKDIR"
-        printf "\n"
-        sleep 0.3
-        # Clear screen right before Claude takes over
-        clear
-    fi
 
 
     # Forward terminal environment variables
@@ -157,29 +150,11 @@ run_claude_container() {
     _compute_limit_flags CLD LIMIT_FLAGS
 
     # SSH port publish requires bridge networking (`-p` can't be used with host).
-    # With SLOT: offset host port by (SLOT - 1) → slot 1=8884, slot 2=8885, etc.
-    # Without SLOT: start at base port and auto-bump upward if it's taken (so
-    # a second `cld` without --slot just works instead of erroring on bind).
     SSH_PORT_MAPPING=""
     if [ "${LLM_D0CKER_SHH_EN4BLED:-false}" = "true" ]; then
-        _SSH_BASE="${LLM_DOCKER_SSH_HOST_PORT:-8884}"
+        # Port picked at the top with the container name (_llm_container_port).
         _SSH_CONTAINER="${LLM_DOCKER_SSH_PORT:-22}"
-        if [ -n "$SLOT" ]; then
-            _SSH_HOST_PORT=$(( _SSH_BASE + SLOT - 1 ))
-        else
-            _SSH_HOST_PORT="$_SSH_BASE"
-            _SSH_MAX=$(( _SSH_BASE + 50 ))
-            while (timeout 1 bash -c "</dev/tcp/127.0.0.1/$_SSH_HOST_PORT") 2>/dev/null; do
-                _SSH_HOST_PORT=$(( _SSH_HOST_PORT + 1 ))
-                if [ "$_SSH_HOST_PORT" -gt "$_SSH_MAX" ]; then
-                    _log CLD ERROR "No free SSH port in $_SSH_BASE-$_SSH_MAX. Stop some containers or pass --slot N."
-                    exit 1
-                fi
-            done
-            if [ "$_SSH_HOST_PORT" != "$_SSH_BASE" ]; then
-                _log CLD "SSH port $_SSH_BASE busy — using $_SSH_HOST_PORT (ssh -p $_SSH_HOST_PORT root@localhost)"
-            fi
-        fi
+        _log_silent CLD "SSH inbound on port $_SSH_HOST_PORT (ssh -p $_SSH_HOST_PORT root@localhost)"
         SSH_PORT_MAPPING="-p ${_SSH_HOST_PORT}:${_SSH_CONTAINER}"
     fi
 
@@ -275,8 +250,6 @@ run_claude_container() {
     P10K_MOUNT=""
     [ -f "$HOME/.p10k.zsh" ] && P10K_MOUNT="-v $HOME/.p10k.zsh:/root/.p10k.zsh:ro"
 
-    # Resolve image tag: prefer the claude-only image, fall back to the
-    # combined llm-docker:latest if that's what install.sh produced.
     IMAGE_TAG="$(_llm-docker_image_for_tool claude)"
 
     # Forward every env var into the container. Tiny blocklist: only vars
@@ -293,9 +266,11 @@ run_claude_container() {
     done < <(env)
     unset _ename _ENV_BLOCK
 
+    boot_container "$CONTAINER_NAME"
     docker run --rm -it \
         --label com.docker.compose.project=llm-docker \
         --label "llm-docker-project=$_LLM_PROJECT_TOKEN" \
+        --label "llm-docker-workdir=$WORKDIR" \
         --label "llm-docker-tool=claude" \
         --hostname llm-docker \
         --name "$CONTAINER_NAME" \
@@ -306,13 +281,18 @@ run_claude_container() {
         -v ~/.llm-docker/claude/.claude:/root/.claude \
         -v ~/.llm-docker/claude/.config:/root/.config \
         -v ~/.llm-docker/claude/.claude.json:/root/.claude.json \
+        -v ~/.llm-docker/dropbox:/root/.llm-docker/dropbox \
+        -v ~/.llm-docker/alerts:/root/.llm-docker/alerts \
+        -v ~/.llm-docker/state:/root/.llm-docker/state \
+        -v "$SCRIPT_DIR/docker/llm-alert:/usr/local/bin/llm-alert:ro" \
+        -v "$SCRIPT_DIR/docker/llm-state:/usr/local/bin/llm-state:ro" \
+        -v "$SCRIPT_DIR/docker/llm-statusline:/usr/local/bin/llm-statusline:ro" \
         -v "$SCRIPT_DIR/docker/docker-entrypoint.sh:/usr/local/bin/docker-entrypoint.sh:ro" \
         -v "$SCRIPT_DIR/docker/entrypoint-lib.sh:/usr/local/bin/entrypoint-lib.sh:ro" \
+        -v "$SCRIPT_DIR/docker/setup-ssh.sh:/setup-ssh.sh:ro" \
         -v "$SCRIPT_DIR/docker/rm-guard.sh:/usr/local/bin/rm:ro" \
         -v "$SCRIPT_DIR/docker/session-hook.sh:/usr/local/bin/llm-docker-session-hook:ro" \
-        -v "$SCRIPT_DIR/../README.md:/opt/llm-docker/README.md:ro" \
-        -v "$SCRIPT_DIR/ascii/llm-docker.txt:/opt/llm-docker/ascii.txt:ro" \
-        -v "$SCRIPT_DIR/docker/colorize.sh:/opt/llm-docker/colorize.sh:ro" \
+        -v "$SCRIPT_DIR/lib:/opt/llm-docker/lib:ro" \
         -v "$SCRIPT_DIR/llm-container-claude-settings.json:/opt/llm-docker/templates/claude-settings.json:ro" \
         --network "$NETWORK_MODE" \
         $PORT_MAPPING \
@@ -325,6 +305,8 @@ run_claude_container() {
         -e LINES \
         -e COLORTERM=truecolor \
         -e TOOL=claude \
+        -e LLM_CONTAINER_NAME="$CONTAINER_NAME" \
+        -e LLM_DOCKER_PROJECT_NAME="$(basename "$WORKDIR")" \
         -e NEW_CLAUDE_SESSION="$NEW_CLAUDE_SESSION" \
         -e USE_TMUX="$USE_TMUX" \
         -e TMUX_TEAM="$TMUX_TEAM" \
@@ -337,4 +319,5 @@ run_claude_container() {
         $ENV_FILES \
         $EXTRA_ENV \
         "$IMAGE_TAG" "${CLAUDE_FLAGS[@]}" "$@" "${INIT_PROMPT[@]}"
+    _alert_container_exit $? "$(basename "$WORKDIR")" claude
 }

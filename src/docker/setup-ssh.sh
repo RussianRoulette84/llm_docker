@@ -7,8 +7,15 @@
 #   2. /ssh/authorized_keys (bind-mount)
 #   3. /run/secrets/ssh_authorized_keys (docker secret)
 # Any combination of the above is merged into /root/.ssh/authorized_keys.
+# Quiet on success: every line it prints is a warning, which the entrypoint
+# shows under the "ssh in" step of the startup screen.
 
 set -e
+
+if [ ! -x /usr/sbin/sshd ]; then
+    echo "no SSH server in this image — rebuild it once with --build (cld --build / ocd --build)"
+    exit 1
+fi
 
 SSH_PORT="${LLM_DOCKER_SSH_PORT:-22}"
 AUTH_KEYS="/root/.ssh/authorized_keys"
@@ -35,8 +42,7 @@ if [ -f /run/secrets/ssh_authorized_keys ]; then
 fi
 
 if [ ! -s "$AUTH_KEYS" ]; then
-    echo "[SSH] WARNING: no authorized_keys configured — SSH will reject every login."
-    echo "[SSH] Set LLM_D0CKER_SHH_4UTH_PBLKZ in llm-docker.conf, or bind-mount /ssh/authorized_keys."
+    echo "no authorized keys — every login is refused (set LLM_D0CKER_SHH_4UTH_PBLKZ)"
 fi
 
 # Host keys: decoded from vault env vars into ephemeral in-container
@@ -55,9 +61,8 @@ _load_hostkey() {
     if [ -n "$pv" ] && [ -n "$pu" ]; then
         printf '%s' "$pv" | base64 -d > "$key"        && chmod 600 "$key"
         printf '%s' "$pu" | base64 -d > "$key.pub"    && chmod 644 "$key.pub"
-        echo "[SSH] loaded $type host key from vault"
     else
-        echo "[SSH] WARNING: no vault entry for $pv_var — generating ephemeral $type key (fingerprint WILL change on next launch)"
+        echo "no $type host key in the vault ($pv_var) — using a throwaway one, fingerprint changes next launch"
         ssh-keygen -q -t "$type" -f "$key" -N "" -C "llm-docker-$(date +%s)"
     fi
 }
@@ -81,5 +86,4 @@ PrintMotd no
 AcceptEnv LANG LC_*
 EOF
 
-echo "[SSH] starting sshd on port $SSH_PORT"
 /usr/sbin/sshd

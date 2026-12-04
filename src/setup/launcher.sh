@@ -96,11 +96,16 @@ _write_secret_handoff() {
 _teardown_builder_api() {
     [ -n "${_BUILDER_API_PORT:-}" ] || return 0
     _log_silent API "teardown: port=$_BUILDER_API_PORT panes=${_BUILDER_API_PANES:-0} shared=${_BUILDER_API_SHARED:-0} ttys=$(printf '%s' "${_BUILDER_API_PANE_TTYS:-none}" | tr '\n' ' ')"
-    # Close the panes first (while the daemon is still alive so the port-based
-    # lookup resolves), then make sure the daemon is dead for the bg/no-pane case.
-    # macOS only (AppleScript). The script self-guards which terminal app is
-    # actually running (iTerm or Terminal.app), so no TERM_PROGRAM lock here.
-    if [ "${_BUILDER_API_PANES:-0}" = "1" ] && [[ "$OSTYPE" == darwin* ]]; then
+    # Close the panes first, then make sure the daemon is dead for the
+    # bg/no-pane case. The panels this window opened are closed by their
+    # exact ttys through iTerm's Python API. The AppleScript lookup (port +
+    # title) only runs when that API is off.
+    local _py="$HOME/.llm-docker/iterm-venv/bin/python"
+    if [ "${_BUILDER_API_PANES:-0}" = "1" ] && [ -n "${_BUILDER_API_PANE_TTYS:-}" ] && [ -x "$_py" ] \
+       && "$_py" "$SCRIPT_DIR/builder-api/iterm_layout.py" close \
+            --ttys "$(printf '%s' "$_BUILDER_API_PANE_TTYS" | paste -sd, -)" >/dev/null 2>&1; then
+        :
+    elif [ "${_BUILDER_API_PANES:-0}" = "1" ] && [[ "$OSTYPE" == darwin* ]]; then
         # Pass our OWN tty so the teardown closes the whole right column
         # (status/api/verbose) in this tab and spares only this pane.
         local _caller_tty; _caller_tty="$(tty 2>/dev/null || true)"
@@ -176,8 +181,44 @@ _project_shard_lookup() {
     return 1
 }
 
+# _iterm_panels TAG LAUNCHER PROJECT_DIR HANDOFF STATUS_CMD VERBOSE_CMD SHARE SHARE_VIEW OWNER_LOG
+# Opens the right-hand panel column off the caller's iTerm tab through the
+# Python API and prints the new panes' ttys. Exit 3 = iTerm refused the
+# connection and nothing was changed; any other failure is logged here.
+_iterm_panels() {
+    local _tag="$1" launcher="$2" project_dir="$3" handoff="$4" status_cmd="$5"
+    local verbose_cmd="$6" share="$7" share_view="$8" owner_log="$9"
+    local _py="$HOME/.llm-docker/iterm-venv/bin/python" api_cmd rows _err _out _rc
+    [ -x "$_py" ] || return 3
+    if [ "$share" = "share" ]; then
+        api_cmd="$share_view"
+    else
+        api_cmd="BUILDER_API_LOG=$(printf '%q' "$owner_log") bash $(printf '%q' "$launcher") $(printf '%q' "$project_dir")"
+        [ -n "$handoff" ] && api_cmd="$api_cmd $(printf '%q' "$handoff")"
+    fi
+    rows=0
+    [ -n "$status_cmd" ] && rows="$("$SCRIPT_DIR/cld-status" --rows 2>/dev/null || echo 0)"
+    _err="$(mktemp)"
+    _out="$("$_py" "$SCRIPT_DIR/builder-api/iterm_layout.py" panels \
+        --session "${ITERM_SESSION_ID#*:}" --cols 62 --status-rows "$rows" \
+        --status-cmd "$status_cmd" --api-cmd "$api_cmd" --verbose-cmd "$verbose_cmd" \
+        --api-name "builder-api: $(basename "$project_dir")" 2>"$_err")"
+    _rc=$?
+    [ "$_rc" -eq 0 ] || [ "$_rc" -eq 3 ] || _log "$_tag" WARNING "panels failed to open: $(tail -1 "$_err")"
+    /bin/rm -f "$_err"
+    [ "$_rc" -eq 0 ] && printf '%s\n' "$_out"
+    return "$_rc"
+}
+
 _maybe_start_api() {
     [ "$START_API" = true ] || return 0
+    boot_start "builder api"
+    _start_api "$@"
+    # Every success path finishes the step itself; anything left is a skip.
+    [ "$BOOT_SPIN_LABEL" != "builder api" ] || boot_warn "builder api" "not started — see above"
+}
+
+_start_api() {
 
     local _tag="$1" project_dir="$2"
     local project_name
@@ -272,13 +313,10 @@ _maybe_start_api() {
         # 1a) Inside iTerm? Split the current window left/right. The AppleScript
         # handles its own reuse + orphan cleanup before spawning.
         #
-        # Capture the CALLER's iTerm window id FIRST (before any slow work):
-        # passed through so new panes always split in THIS window even if the
-        # user switches windows while the spawn is still running.
-        local _origin_win=""
-        if [ "${TERM_PROGRAM:-}" = "iTerm.app" ]; then
-            _origin_win="$(osascript -e 'tell application "iTerm" to get id of current window' 2>/dev/null)"
-        fi
+        # The CALLER's own iTerm tab: iTerm stamps every shell with its
+        # session id ("w0t1p0:<uuid>"). Panes split off exactly that tab, no
+        # matter which window or tab is in front by the time they open.
+        local _origin_win="${ITERM_SESSION_ID#*:}"
         local _share_arg="" _share_view="" _owner_log=""
         # Same log contract as run-local.sh: the owner mirrors daemon output
         # here, share-mode windows tail it for their own api-view pane.
@@ -288,21 +326,32 @@ _maybe_start_api() {
             _share_view="clear; tail -n 80 -F '$_owner_log'"
         fi
         if [ "${TERM_PROGRAM:-}" = "iTerm.app" ]; then
-            local _pane_ttys _osa_err _osa_rc
-            _osa_err="$(mktemp)"
-            _pane_ttys="$(osascript "$SCRIPT_DIR/builder-api/builder_api.applescript" "$launcher" "$project_dir" split "$port" "$handoff" "$status_cmd" "$verbose_cmd" "$_share_arg" "$_share_view" "$_origin_win" "$_owner_log" 2>"$_osa_err")"
-            _osa_rc=$?
-            [ "$_osa_rc" -eq 0 ] || _log "$_tag" WARNING "pane split failed (rc=$_osa_rc): $(head -2 "$_osa_err" | tr '\n' ' ')"
-            /bin/rm -f "$_osa_err"
-            if [ "$_osa_rc" -eq 0 ]; then
+            _iterm_panel_profile
+            local _pane_ttys="" _rc=1
+            # Preferred: iTerm's Python API opens, starts and sizes every panel
+            # in one go. Only when iTerm refuses that connection, the
+            # AppleScript split (unsized, commands typed into shells) runs.
+            if _pane_ttys="$(_iterm_panels "$_tag" "$launcher" "$project_dir" "$handoff" "$status_cmd" "$verbose_cmd" "$_share_arg" "$_share_view" "$_owner_log")"; then
+                _rc=0
+            elif [ $? -eq 3 ]; then
+                _log "$_tag" WARNING "iTerm Python API is off — panels open unsized and slower (Settings → General → Magic → Enable Python API)"
+                local _osa_err; _osa_err="$(mktemp)"
+                _pane_ttys="$(osascript "$SCRIPT_DIR/builder-api/builder_api.applescript" "$launcher" "$project_dir" split "$port" "$handoff" "$status_cmd" "$verbose_cmd" "$_share_arg" "$_share_view" "$_origin_win" "$_owner_log" 2>"$_osa_err")"
+                _rc=$?
+                [ "$_rc" -eq 0 ] || _log "$_tag" WARNING "pane split failed (rc=$_rc): $(head -2 "$_osa_err" | tr '\n' ' ')"
+                /bin/rm -f "$_osa_err"
+            fi
+            if [ "$_rc" -eq 0 ]; then
                 _BUILDER_API_PANES=1
                 # ttys of the panes just created — teardown kills what runs on
                 # them, which is what actually makes the panes close.
                 _BUILDER_API_PANE_TTYS="$_pane_ttys"
                 if [ "$_share_arg" = "share" ]; then
-                    _log "$_tag" "status + api + verbose panes split in (sharing the daemon on port $port)"
+                    _log_silent "$_tag" "status + api + verbose panes split in (sharing the daemon on port $port)"
+                    boot_ok "builder api" "panels split in · sharing port $port"
                 else
-                    _log "$_tag" "builder-api split into right pane (port $port)"
+                    _log_silent "$_tag" "builder-api split into right pane (port $port)"
+                    boot_ok "builder api" "right pane · port $port"
                 fi
                 return 0
             fi
@@ -316,9 +365,11 @@ _maybe_start_api() {
         fi
 
         # 1b) Not in iTerm, or split denied: positioned new window.
+        _iterm_panel_profile
         if osascript "$SCRIPT_DIR/builder-api/builder_api.applescript" "$launcher" "$project_dir" new-window "$port" "$handoff" "$status_cmd" "$verbose_cmd" >/dev/null 2>&1; then
             _BUILDER_API_PANES=1
-            _log "$_tag" "builder-api spawned in positioned iTerm window (port $port)"
+            _log_silent "$_tag" "builder-api spawned in positioned iTerm window (port $port)"
+            boot_ok "builder api" "own iTerm window · port $port"
             return 0
         fi
 
@@ -332,7 +383,7 @@ cd "$project_dir"
 exec bash "$launcher" "$project_dir" "$handoff"
 EOF
         chmod +x "$cmd_file"
-        if [ -d "/Applications/iTerm.app" ] && open -a iTerm "$cmd_file" 2>/dev/null; then
+        if _iterm_installed && open -a iTerm "$cmd_file" 2>/dev/null; then
             _log "$_tag" WARNING "AppleScript blocked by macOS — opened iTerm without positioning. Enable iTerm in Settings → Privacy → Automation to restore."
             return 0
         fi
@@ -378,12 +429,16 @@ spawn_multi_windows() {
     exit 0
 }
 
-# _set_tab_color TOKEN — tint the current iTerm tab with the project's hue (the
-# SAME color cld-status assigns), so the main Claude/OpenCode pane is always
-# color-coded by project. iTerm-only; no-op elsewhere. Delegates the hash +
-# 256→RGB to cld-status so the color matches exactly.
+# _set_tab_color TOKEN — tint the current iTerm tab with the project's color
+# (TAB_COLORS in llm-docker.conf, else one picked from its name — the SAME
+# color cld-status shows). Runs before this window's container starts, so the
+# containers already running for the project tell which window this is: the
+# 2nd gets a darker shade, the 3rd a brighter one, and so on.
+# iTerm-only; no-op elsewhere.
 _set_tab_color() {
     [ "${TERM_PROGRAM:-}" = "iTerm.app" ] || return 0
     [ -x "$SCRIPT_DIR/cld-status" ] || return 0
-    "$SCRIPT_DIR/cld-status" --tab-color "$1" 2>/dev/null || true
+    local open
+    open="$(docker ps -q --filter "label=llm-docker-project=$1" 2>/dev/null | wc -l | tr -d ' ')"
+    "$SCRIPT_DIR/cld-status" --tab-color "$1" --window "$(( ${open:-0} + 1 ))" 2>/dev/null || true
 }

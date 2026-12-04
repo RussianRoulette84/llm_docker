@@ -1,6 +1,5 @@
 """build_helpers — id/fingerprint/container/kill/tail utilities (split from build_queue.py)."""
 from __future__ import annotations
-import hashlib
 import os  # noqa: F401
 import secrets
 import signal  # noqa: F401
@@ -93,7 +92,6 @@ def _tail_text(path: Path, n: int, *, start_offset: int = 0) -> str:
         return ""
     if size <= start_offset:
         return ""
-    span = size - start_offset
     block = 65536
     data = bytearray()
     newlines = 0

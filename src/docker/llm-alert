@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""llm-alert — hand one alert to the LLM Docker Companion app on the Mac.
+
+Usage: llm-alert KIND [MESSAGE]
+  KIND     finished | needs_you
+  MESSAGE  optional; otherwise taken from the hook input on stdin:
+           - Claude Stop hook: the report's "Done:" line (else the reply's
+             first line); the whole reply goes along for the card's "More"
+           - Claude Notification hook: its "message"
+           - Claude PreToolUse hook on AskUserQuestion / ExitPlanMode: the
+             question / "plan ready", with the options / plan as "More"
+           - OpenCode plugin: passes MESSAGE itself
+
+Appends one JSON line to /root/.llm-docker/alerts/alerts.jsonl (the Mac's
+~/.llm-docker/alerts/alerts.jsonl), which the companion app follows. The app
+decides whether to show it (only when you're not looking at that tab).
+Never fails the caller: problems go to stderr and the exit code stays 0.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import time
+
+INBOX = "/root/.llm-docker/alerts/alerts.jsonl"
+KINDS = {"finished", "needs_you"}
+MAX_MSG = 300
+MAX_BODY = 20000
+DONE_LINE = re.compile(r"^\*\*Done:\*\*\s*(.+)$")
+TITLES = {
+    ("claude", "finished"): "Claude finished",
+    ("claude", "needs_you"): "Claude needs you",
+    ("opencode", "finished"): "OpenCode finished",
+    ("opencode", "needs_you"): "OpenCode needs you",
+}
+
+
+def _err(msg: str) -> None:
+    sys.stderr.write(f"Error: llm-alert: {msg}\n")
+
+
+def _first_line(text: str) -> str:
+    for line in text.splitlines():
+        line = line.strip().lstrip("#>*-• ").strip()
+        if line:
+            return line[:MAX_MSG]
+    return ""
+
+
+def _done_line(text: str) -> str:
+    """The text after a report's **Done:** label (quoted or not), or ""."""
+    for line in text.splitlines():
+        m = DONE_LINE.match(line.strip().lstrip(">").strip())
+        if m:
+            return m.group(1).strip()[:MAX_MSG]
+    return ""
+
+
+def _question_body(questions: list) -> str:
+    out = []
+    for q in questions:
+        if not isinstance(q, dict):
+            continue
+        out.append(f"**{q.get('question', '')}**")
+        for opt in q.get("options") or []:
+            if isinstance(opt, dict):
+                desc = f" — {opt['description']}" if opt.get("description") else ""
+                out.append(f"• {opt.get('label', '')}{desc}")
+        out.append("")
+    return "\n".join(out).strip()
+
+
+def _last_reply(transcript: str) -> str:
+    """Text of the last assistant message in a Claude transcript (JSONL)."""
+    last = ""
+    try:
+        with open(transcript, encoding="utf-8") as f:
+            for raw in f:
+                try:
+                    rec = json.loads(raw)
+                except ValueError:
+                    continue
+                if rec.get("type") != "assistant":
+                    continue
+                content = (rec.get("message") or {}).get("content") or []
+                texts = [c.get("text", "") for c in content
+                         if isinstance(c, dict) and c.get("type") == "text"]
+                if any(t.strip() for t in texts):
+                    last = "\n".join(texts)
+    except OSError as e:
+        _err(f"cannot read transcript: {e}")
+    return last
+
+
+def _from_hook(kind: str, tool: str) -> dict:
+    """title / message / body for the card, read from the hook input."""
+    if sys.stdin.isatty():
+        return {}
+    try:
+        hook = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        return {}
+    tool_name = hook.get("tool_name", "")
+    tool_input = hook.get("tool_input") or {}
+    who = TITLES.get((tool, "finished"), "Claude finished").split()[0]
+    if tool_name == "AskUserQuestion":
+        questions = tool_input.get("questions") or []
+        first = questions[0].get("question", "") if questions and isinstance(questions[0], dict) else ""
+        return {"title": f"{who} has a question", "message": _first_line(first),
+                "body": _question_body(questions)[:MAX_BODY]}
+    if tool_name == "ExitPlanMode":
+        plan = str(tool_input.get("plan", ""))
+        return {"title": f"{who}'s plan is ready", "message": "Waiting for you to approve it",
+                "body": plan[:MAX_BODY]}
+    if kind == "needs_you":
+        return {"message": _first_line(str(hook.get("message", "")))}
+    text = str(hook.get("last_assistant_message") or "")
+    if not text and hook.get("transcript_path"):
+        text = _last_reply(hook["transcript_path"])
+    return {"message": _done_line(text) or _first_line(text), "body": text.strip()[:MAX_BODY]}
+
+
+def main() -> int:
+    if len(sys.argv) < 2 or sys.argv[1] not in KINDS:
+        _err(f"usage: llm-alert {{{'|'.join(sorted(KINDS))}}} [MESSAGE]")
+        return 0
+    kind = sys.argv[1]
+    tool = os.environ.get("TOOL", "claude")
+    project = os.environ.get("LLM_DOCKER_PROJECT_NAME", "")
+    if not project:
+        _err("LLM_DOCKER_PROJECT_NAME not set — launched outside cld/ocd?")
+        project = "unknown"
+    card = {"message": _first_line(sys.argv[2])} if len(sys.argv) > 2 else _from_hook(kind, tool)
+    record = {
+        "ts": round(time.time(), 3),
+        "kind": kind,
+        "project": project,
+        "tool": tool,
+        "title": card.get("title") or TITLES.get((tool, kind), kind),
+        "message": card.get("message", ""),
+        "body": card.get("body", ""),
+        "session": os.environ.get("ITERM_SESSION_ID", "").split(":")[-1],
+    }
+    line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
+    try:
+        fd = os.open(INBOX, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(fd, line)  # one write per line: lines from parallel sessions never interleave
+        finally:
+            os.close(fd)
+    except OSError as e:
+        _err(f"cannot write {INBOX}: {e}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

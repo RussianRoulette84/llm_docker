@@ -13,11 +13,11 @@ _err() { printf '  \033[31m✗\033[0m %s\n' "$1" >&2; fail=1; }
 _ok()  { printf '  \033[32m✓\033[0m %s\n' "$1"; }
 
 # Pinned contract: every function the launchers rely on from setup.sh.
-EXPECTED="_compute_cap_flags _compute_limit_flags _compute_workspace_mounts _count_apt_array _count_total_packages \
+EXPECTED="_compute_cap_flags _compute_limit_flags _compute_workspace_mounts _build_progress_start _build_track _build_status \
 _dashed_session_dir _docker_format_line _docker_pretty _iterm_tag _iterm_untag \
-_llm-docker_image_for_tool llm-docker_version _log _log_docker_exec _log_ensure_dir \
+_llm-docker_image_for_tool boot_version boot_banner boot_mac boot_image boot_container _log _log_docker_exec _log_ensure_dir \
 _log_file_size _log_rotate_if_needed _log_silent _log_write_file _lookup_terminal_session \
-print_banner _project_docker_workdir _project_root _project_token _read_env_var \
+_project_docker_workdir _project_root _project_token _read_env_var \
 _register_tmux_flip run_setup setup_dirs setup_env setup_image setup_image_incremental \
 _source_all_config _spawn_api_bg _teardown_builder_api _terminal_id _tmux_nested_prompt \
 _validate_workspace_paths _write_secret_handoff _maybe_start_api _ensure_docker_running spawn_multi_windows _set_tab_color"
@@ -31,7 +31,7 @@ done
 [ "$miss" -eq 0 ] && _ok "all $(echo $EXPECTED | wc -w | tr -d ' ') functions present"
 
 echo "[2/4] install.d steps concatenate into parseable bash"
-STEPS="01-docker 02-dirs 03-env 04-workspace 05-apikeys 06a-ssh-inbound 06b-ssh-outbound 07-builderapi 08-tmux 09-devpacks 10-image 11-link 99-complete"
+STEPS="00-vault 01-docker 02-dirs 03-env 04-workspace 05-apikeys 06a-ssh-inbound 06b-ssh-outbound 07-builderapi 08-tmux 09-devpacks 10-image 11-link 12-companion 99-complete"
 catcmd=""
 for s in $STEPS; do catcmd="$catcmd $SRC/install.d/$s.sh"; done
 if cat $catcmd 2>/dev/null | bash -n; then _ok "install.d reconstruction parses"; else _err "install.d concat fails bash -n"; fi

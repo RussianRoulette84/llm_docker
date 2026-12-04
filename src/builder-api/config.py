@@ -110,16 +110,14 @@ def _resolve_project_view(
         raise ConfigError(
             f"[project.{project_name}].port missing or invalid in {path}"
         )
-    # The vault hands the password to the daemon through the environment.
-    # A password in a config file still works while configs are being moved
-    # over, but the environment always wins.
-    password = (
-        os.environ.get("BUILDER_API_P4SS")
-        or os.environ.get("BUILDER_API_PASSWORD")
-        or _expand_env(str(
-            proj_block.get("password") or defaults.get("password") or ""
-        ))
-    )
+    # The password comes from the environment only (the vault, or .env on
+    # machines without env-gorilla), never from a config file.
+    if "password" in proj_block or "password" in defaults:
+        sys.stderr.write(
+            f"[builder-api] CONFIG WARN: `password` in {path} is ignored — the "
+            f"daemon takes it from BUILDER_API_P4SS. Delete it from your host toml.\n"
+        )
+    password = os.environ.get("BUILDER_API_P4SS", "")
     if "auth_reads" in proj_block:
         auth_reads = bool(proj_block["auth_reads"])
     elif "auth_reads" in defaults:
@@ -129,8 +127,8 @@ def _resolve_project_view(
     if bind not in ("127.0.0.1", "localhost", "::1") and not password:
         raise ConfigError(
             f"[project.{project_name}].bind={bind!r} is non-loopback but "
-            f"password is empty. Set [defaults].password = "
-            f"\"${{BUILDER_API_P4SS}}\" or a project-specific one."
+            f"BUILDER_API_P4SS is empty. Put it in the vault (or .env "
+            f"without env-gorilla)."
         )
 
     # --- project root ---

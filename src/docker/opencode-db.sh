@@ -54,7 +54,14 @@ _dblog() {
     local _lvl="$1"; shift
     local _line="[$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)] level=$_lvl $*"
     case "$_lvl" in
-        ERROR|WARN) echo "[opencode-db] $_line" ;;
+        ERROR|WARN)
+            # During startup it goes under the "database" step of the tree.
+            if [ -n "${BOOT_ACTIVE:-}" ]; then
+                boot_note WARNING "$*"
+            else
+                echo "[opencode-db] $_line"
+            fi
+            ;;
         *)          _db_verbose && echo "[opencode-db] $_line" ;;
     esac
     if [ -d "$OC_DB_MIRROR_DIR" ]; then
@@ -79,13 +86,13 @@ _db_fingerprint() {
 }
 
 # Export the session table to a tiny TSV (id, directory, time_created,
-# time_updated). The HOST launcher reads this instead of the DB itself —
+# time_updated, title — the title feeds the `ocd -cc` menu). The HOST launcher reads this instead of the DB itself —
 # with litestream the plain mirror db is never refreshed, but the index is
 # regenerated on every sync so host-side session lookups stay current.
 _oc_db_export_index() {
     [ -f "$OC_DB" ] || return 0
     sqlite3 -separator '	' "$OC_DB" \
-        "SELECT id, directory, time_created, time_updated FROM session ORDER BY time_created" \
+        "SELECT id, directory, time_created, time_updated, replace(replace(IFNULL(title, ''), char(9), ' '), char(10), ' ') FROM session ORDER BY time_created" \
         > "$OC_DB_DATA_DIR/sessions-index.tsv" 2>/dev/null || true
 }
 

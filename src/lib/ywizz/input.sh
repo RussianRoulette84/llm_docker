@@ -6,7 +6,8 @@
 # answer_prompt: when provided, used for collapsed view instead of prompt (e.g. hide "(Enter to use existing/auto)" from summary)
 # secure_enter_ms: optional delay (ms) before accepting input; 0 = no delay. Start flush ensures question is shown before read.
 # empty_display: when provided and value is empty, show this instead (e.g. "skipped")
-# display_override: when provided and default is non-empty, use this for display instead of actual value (e.g. masked token "sk-ant...xyz1")
+# display_override: when provided and default is non-empty, use this for display instead of actual value (e.g. masked token "sk-ant...xyz1").
+#   Passing it also marks the answer as secret: the collapsed answer is always masked with _mask_secret (setup/mask.sh).
 # INSTALL_AUTO_YES: use displayed default; always stop at password prompts (real read). See AGENTS.md.
 ask_tui() {
     local prompt="$1"
@@ -46,7 +47,7 @@ ask_tui() {
         if [ "$continuation" = "1" ]; then
             local show_val="${display_default:-}"
             [ -z "$show_val" ] && [ -n "$empty_display" ] && show_val="$empty_display"
-            [ -n "$display_override" ] && [ -n "$show_val" ] && [ ${#show_val} -gt 12 ] && show_val="${show_val:0:6}...${show_val: -4}"
+            [ -n "$display_override" ] && [ -n "$show_val" ] && show_val="$(_mask_secret "$show_val")"
             printf "\033[2A\r\033[K"
             printf "%b%s%b%b%b\033[K\n" "$accent_color" "$DIAMOND_EMPTY" "$accent_color" "$answer_prompt" "$RESET"
             printf "\r\033[K%b%s %b%s%b\033[K\n" "$accent_color" "$TREE_MID" "$RESET" "$show_val" "$RESET"
@@ -80,8 +81,8 @@ ask_tui() {
         local show_val="${input:-$default}"
         show_val="${show_val/#$HOME/~}"
         [ -z "$show_val" ] && [ -n "$empty_display" ] && show_val="$empty_display"
-        if [ -n "$display_override" ] && [ -n "$show_val" ] && [ ${#show_val} -gt 12 ]; then
-            show_val="${show_val:0:6}...${show_val: -4}"
+        if [ -n "$display_override" ] && [ -n "$show_val" ]; then
+            show_val="$(_mask_secret "$show_val")"
         fi
         printf "\033[2A\r\033[K"
         printf "%b%s%b%b%b\033[K\n" "$accent_color" "$DIAMOND_EMPTY" "$accent_color" "$answer_prompt" "$RESET"

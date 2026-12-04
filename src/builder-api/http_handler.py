@@ -211,6 +211,11 @@ class BuilderHandler(RoutesMixin, BaseHTTPRequestHandler):
                 return
             self._serve_json(200, self._ep_jobs())
             return
+        if route == ("GET", "/config"):
+            if not self._maybe_auth(read=True):
+                return
+            self._serve_json(*self._ep_config())
+            return
         if route == ("GET", "/queue"):
             if not self._maybe_auth(read=True):
                 return

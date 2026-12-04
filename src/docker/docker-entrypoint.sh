@@ -38,33 +38,24 @@ if [ -z "$COLUMNS" ] || [ -z "$LINES" ]; then
 fi
 
 
-# Banner ASCII bind-mounted from src/ascii/llm-docker.txt (single source of truth).
-# Piped through colorize.sh for a blue → light-blue → white vertical gradient.
-# Falls back to plain cat if zsh/colorize are missing.
-if [ -f /opt/llm-docker/ascii.txt ]; then
-    if [ -f /opt/llm-docker/colorize.sh ] && command -v zsh >/dev/null 2>&1; then
-        zsh /opt/llm-docker/colorize.sh < /opt/llm-docker/ascii.txt
-    else
-        cat /opt/llm-docker/ascii.txt
-    fi
+# Startup screen: cld / ocd drew the banner and the "Mac" section; this adds
+# the "Container" section to the same tree (src/lib mounted by the launcher).
+if [ ! -f /opt/llm-docker/lib/boot.sh ]; then
+    echo "docker-entrypoint: /opt/llm-docker/lib/boot.sh not mounted — launch with cld / ocd" >&2
+    exit 1
 fi
-_llm_version=$(grep -oE 'Version-v[0-9.]+' /opt/llm-docker/README.md 2>/dev/null | head -1 | sed 's/Version-//')
-_llm_version="${_llm_version:-unknown}"
-_llm_pad=$(( (50 - ${#_llm_version}) / 2 ))
-# xterm-256 141 — slightly darker purple than the subtitle (177), matches
-# the host-side setup.sh banner styling.
-printf "%${_llm_pad}s\033[38;5;141m%s\033[0m\n" "" "$_llm_version"
-unset _llm_version _llm_pad
+# shellcheck source=/dev/null
+source /opt/llm-docker/lib/boot.sh
+boot_section Container
 
 # Handle internet access restriction if INTERNET_ACCESS=false
 if [ "${INTERNET_ACCESS:-true}" = "false" ]; then
-    echo "Internet access disabled - blocking internet but allowing LAN access..."
+    boot_start internet
     if [ -f /proc/self/ns/net ] && [ -e /proc/1/ns/net ]; then
         HOST_NS=$(readlink /proc/1/ns/net 2>/dev/null || echo "")
         SELF_NS=$(readlink /proc/self/ns/net 2>/dev/null || echo "")
         if [ "$HOST_NS" = "$SELF_NS" ] && [ -n "$HOST_NS" ]; then
-            echo "Warning: Running in host network mode. Internet blocking will affect the host system."
-            echo "For container-only blocking, set INTERNET_ACCESS=false in llm-docker.conf (cld/ocd will switch the container to bridge mode)."
+            boot_note WARNING "host network mode — blocking would affect the Mac too"
         fi
     fi
     if command -v iptables > /dev/null 2>&1; then
@@ -76,17 +67,25 @@ if [ "${INTERNET_ACCESS:-true}" = "false" ]; then
         iptables -A OUTPUT -d 169.254.0.0/16 -j ACCEPT 2>/dev/null || true
         iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || true
         iptables -A OUTPUT -j DROP 2>/dev/null || true
-        echo "Internet access blocked. LAN access (10.x.x.x, 172.16-31.x.x, 192.168.x.x) allowed."
+        boot_ok internet "blocked · local network allowed"
     else
-        echo "Warning: iptables not available. Cannot block internet access."
-        echo "Note: Internet blocking requires bridge network mode (not host mode) to work properly."
+        boot_warn internet "not blocked — iptables missing"
     fi
 fi
 
 # Start sshd if enabled in llm-docker.conf. Runs in background; the tool
 # (claude/opencode) still owns the foreground TTY.
-if [ "${LLM_D0CKER_SHH_EN4BLED:-false}" = "true" ] && [ -x /setup-ssh.sh ]; then
-    /setup-ssh.sh || echo "[SSH] setup-ssh.sh failed — container continues without ssh"
+if [ "${LLM_D0CKER_SHH_EN4BLED:-false}" = "true" ] && [ -f /setup-ssh.sh ]; then
+    boot_start "ssh in"
+    if _ssh_out="$(bash /setup-ssh.sh 2>&1)"; then
+        boot_ok "ssh in" "sshd running · key login only"
+    else
+        boot_fail "ssh in" "sshd failed — continuing without it"
+    fi
+    while IFS= read -r _l; do
+        [ -n "$_l" ] && boot_note WARNING "$_l"
+    done <<< "$_ssh_out"
+    unset _ssh_out _l
 fi
 
 # Outbound SSH — in-container ssh-agent pattern.
@@ -104,7 +103,9 @@ fi
 #      (.env fallback mode for public users without s3c-gorilla)
 #
 # Every login shell inherits SSH_AUTH_SOCK via /etc/profile.d/ssh-agent.sh.
-if [ -n "${LLMD0CKER_SHH_3D25519_PVYT_B64:-}${PS4_SHH_3D25519_PVYT_B64:-}${LLM_D0CKER_SHH_CFG_B64:-}" ] \
+# Every *_SHH_3D25519_PVYT_B64 var is an outbound key; the prefix is its label.
+_SSH_KEY_VARS=$(compgen -v | grep '_SHH_3D25519_PVYT_B64$' || true)
+if [ -n "$_SSH_KEY_VARS${LLM_D0CKER_SHH_CFG_B64:-}" ] \
    || [ -f "${S3C_ATTACHMENT_DIR:-}/config" ]; then
     eval "$(ssh-agent -s)" >/dev/null
     export SSH_AUTH_SOCK SSH_AGENT_PID
@@ -112,105 +113,50 @@ if [ -n "${LLMD0CKER_SHH_3D25519_PVYT_B64:-}${PS4_SHH_3D25519_PVYT_B64:-}${LLM_D
         "$SSH_AUTH_SOCK" "$SSH_AGENT_PID" > /etc/profile.d/ssh-agent.sh
     chmod 644 /etc/profile.d/ssh-agent.sh
 
-    _load_key() {
-        local var="$1" label="$2"
-        local val="${!var}"
-        [ -n "$val" ] || return 0
-        if printf '%s' "$val" | base64 -d 2>/dev/null | ssh-add - >/dev/null 2>&1; then
-            echo "[ssh-agent] loaded $label"
+    boot_start "ssh out"
+    _ssh_loaded=()
+    _ssh_failed=()
+    for _var in $_SSH_KEY_VARS; do
+        _label="${_var%_SHH_3D25519_PVYT_B64}"
+        _label="${_label,,}"
+        if printf '%s' "${!_var}" | base64 -d 2>/dev/null | ssh-add - >/dev/null 2>&1; then
+            _ssh_loaded+=("$_label")
         else
-            echo "[ssh-agent] FAILED to load $label — check $var in vault/.env"
+            _ssh_failed+=("$_label ($_var)")
         fi
-    }
-    _load_key LLMD0CKER_SHH_3D25519_PVYT_B64 llmdocker
-    _load_key PS4_SHH_3D25519_PVYT_B64       ps4
+    done
+    unset _var _label
 
     mkdir -p /root/.ssh && chmod 700 /root/.ssh
     if [ -f "${S3C_ATTACHMENT_DIR:-}/config" ]; then
         cp "$S3C_ATTACHMENT_DIR/config" /root/.ssh/config
         chmod 600 /root/.ssh/config
-        echo "[ssh-agent] loaded /root/.ssh/config from vault attachment ($S3C_ATTACHMENT_DIR/config)"
+        _ssh_cfg="config from vault"
     elif [ -n "${LLM_D0CKER_SHH_CFG_B64:-}" ]; then
         printf '%s' "$LLM_D0CKER_SHH_CFG_B64" | base64 -d > /root/.ssh/config
         chmod 600 /root/.ssh/config
-        echo "[ssh-agent] loaded /root/.ssh/config from .env base64"
+        _ssh_cfg="config from LLM_D0CKER_SHH_CFG_B64"
     else
-        echo "[ssh-agent] WARNING: no ~/.ssh/config found — vault attachment missing and LLM_D0CKER_SHH_CFG_B64 empty."
-        echo "[ssh-agent]   → outbound ssh will fall back to ssh's built-in defaults."
-        echo "[ssh-agent]   → attach 'config' to KeePassXC entry SSH/llm-docker-ssh-config, OR set LLM_D0CKER_SHH_CFG_B64 in .env."
+        _ssh_cfg=""
     fi
+    _ssh_detail="${_ssh_loaded[*]:-no keys}"
+    _ssh_detail="${_ssh_detail// / · }${_ssh_cfg:+ · $_ssh_cfg}"
+    if [ "${#_ssh_failed[@]}" -eq 0 ] && [ -n "$_ssh_cfg" ]; then
+        boot_ok "ssh out" "$_ssh_detail"
+    else
+        boot_warn "ssh out" "$_ssh_detail"
+    fi
+    for _f in "${_ssh_failed[@]}"; do
+        boot_note WARNING "could not load key $_f"
+    done
+    [ -n "$_ssh_cfg" ] || boot_note WARNING "no ssh config — attach 'config' to SSH/llm-docker-ssh-config in the vault, or set LLM_D0CKER_SHH_CFG_B64"
+    unset _ssh_loaded _ssh_failed _ssh_cfg _ssh_detail _f
 
     trap 'ssh-agent -k >/dev/null 2>&1' EXIT
 fi
 
-# Auto-update the LAUNCHED tool's npm package when UPDATE_ON_START=true:
-# cld (TOOL=claude) updates claude-code only, ocd (TOOL=opencode) updates
-# opencode only. Skipped when internet is blocked (npm registry unreachable).
-# Throttled to once per CHECK_UPDATE_EVERY_X_DAYS days (src/llm-docker.conf,
-# default 7) via a per-tool marker in a host-persisted bind mount — timers
-# survive container restarts and the two tools never reset each other.
-# Override with UPDATE_FORCE=1 when you want to force a check immediately.
-if [ "${UPDATE_ON_START:-false}" = "true" ] && [ "${INTERNET_ACCESS:-true}" = "true" ]; then
-    case "${TOOL:-opencode}" in
-        claude)
-            _upd_pkg="@anthropic-ai/claude-code@latest"
-            _upd_marker=/root/.claude/.last_update_check
-            _upd_cmd="cld"
-            ;;
-        opencode)
-            _upd_pkg="opencode-ai@latest"
-            _upd_marker=/root/.config/opencode/.last_update_check
-            _upd_cmd="ocd"
-            ;;
-        *)
-            _upd_pkg=""
-            _upd_marker=""
-            ;;
-    esac
-    if [ -n "$_upd_pkg" ]; then
-        # The npm global lives in the container's throwaway layer, so an update
-        # done here only lasts for this session. The marker records the version
-        # it landed on; when the image still ships an older one, the previous
-        # update evaporated and only a rebuild makes it stick.
-        _upd_baked="$(${TOOL:-opencode} --version 2>/dev/null | awk '{print $1}')"
-        _upd_last="$(head -1 "$_upd_marker" 2>/dev/null)"
-        if [ -n "$_upd_last" ] && [ -n "$_upd_baked" ] && [ "$_upd_last" != "$_upd_baked" ]; then
-            echo "[update] ${TOOL:-opencode} $_upd_last was downloaded earlier, but this image still ships $_upd_baked."
-            echo "[update] In-app updates do not survive the container. Bake it in with:  ${_upd_cmd:-cld} --build"
-        fi
-
-        _upd_interval=$(( ${CHECK_UPDATE_EVERY_X_DAYS:-7} * 86400 ))
-        _upd_due=true
-        if [ "${UPDATE_FORCE:-false}" != "true" ] && [ -f "$_upd_marker" ]; then
-            _upd_age=$(( $(date +%s) - $(stat -c %Y "$_upd_marker" 2>/dev/null || echo 0) ))
-            if [ "$_upd_age" -lt "$_upd_interval" ]; then
-                _upd_due=false
-                echo "[update] Last ${TOOL:-opencode} check $((_upd_age / 86400))d ago — skipping (UPDATE_FORCE=1 to override)."
-            fi
-        fi
-        if [ "$_upd_due" = true ]; then
-            echo "[update] Checking for ${TOOL:-opencode} updates..."
-            _upd_log=$(mktemp)
-            _upd_ok=true
-            npm install -g --silent "$_upd_pkg" >"$_upd_log" 2>&1 || _upd_ok=false
-            if [ "$_upd_ok" = true ] && [ "${TOOL:-opencode}" = "claude" ]; then
-                node /usr/local/lib/node_modules/@anthropic-ai/claude-code/install.cjs >>"$_upd_log" 2>&1 || _upd_ok=false
-            fi
-            if [ "$_upd_ok" = true ]; then
-                sed 's/^/[update] /' "$_upd_log"
-                echo "[update] Done."
-                ${TOOL:-opencode} --version 2>/dev/null | awk '{print $1}' \
-                    > "$_upd_marker" 2>/dev/null || touch "$_upd_marker" 2>/dev/null || true
-            else
-                sed 's/^/[update] /' "$_upd_log"
-                echo "[update] Update failed — continuing with installed version."
-            fi
-            unset _upd_log _upd_ok
-        fi
-        unset _upd_interval _upd_due _upd_age _upd_baked _upd_last
-    fi
-    unset _upd_pkg _upd_marker _upd_cmd
-fi
+# Auto-update the launched tool on start (UPDATE_ON_START) — see entrypoint-lib.sh.
+_update_tool_on_start
 
 # Source /root/.zprofile so PATH (composer/vendor/bin, go/bin, GOPATH/bin,
 # anything else the user has wired in) is set for the launched tool AND
@@ -238,7 +184,7 @@ if [ "$TOOL" = "opencode" ]; then
         fi
         _maint_args=()
         [ "$DB_MAINTAIN" = "backup" ] && _maint_args=(--backup)
-        echo "[opencode-db] maintenance mode: ${DB_MAINTAIN} (opencode not started)"
+        boot_end "Database $DB_MAINTAIN (OpenCode not started)"
         bash "$_maint" "${_maint_args[@]}"
         _rc=$?
         _exit_or_drop_to_shell "OpenCode-db" "$_rc"
@@ -250,9 +196,11 @@ if [ "$TOOL" = "opencode" ]; then
     if [ -f /usr/local/bin/opencode-db.sh ]; then
         # shellcheck disable=SC1091
         . /usr/local/bin/opencode-db.sh
+        boot_start database
         _oc_db_bootstrap
+        boot_ok database "sqlite on a Docker volume · mirrored to the Mac"
     else
-        echo "[opencode-db] ERROR: opencode-db.sh missing — DB mirror disabled"
+        boot_fail database "opencode-db.sh missing — Mac mirror off"
     fi
 
     # Seed OpenCode config from the repo-bundled template ONLY on first
@@ -264,8 +212,23 @@ if [ "$TOOL" = "opencode" ]; then
     if [ ! -s /root/.config/opencode/config.json ] \
        && [ -f /opt/llm-docker/templates/opencode.config.jsonc ]; then
         cp /opt/llm-docker/templates/opencode.config.jsonc /root/.config/opencode/config.json
-        echo "[opencode] first launch — seeded config.json from template"
+        boot_note "first launch — config.json created from the template"
     fi
+
+    # Quit like Claude Code: one Ctrl+C does nothing, two quick ones quit.
+    # Ctrl+C becomes OpenCode's leader key (its other <leader> shortcuts move
+    # from Ctrl+X to Ctrl+C), and quitting is leader + Ctrl+C. Merged into
+    # tui.json every launch; everything else in that file is kept.
+    _oc_tui=/root/.config/opencode/tui.json
+    [ -s "$_oc_tui" ] || printf '{"$schema": "https://opencode.ai/tui.json"}\n' > "$_oc_tui"
+    if jq '.keybinds = ((.keybinds // {}) + {"leader": "ctrl+c", "app_exit": "<leader>ctrl+c", "input_clear": "none"})' \
+        "$_oc_tui" > "$_oc_tui.tmp" 2>/dev/null; then
+        mv -f "$_oc_tui.tmp" "$_oc_tui"
+    else
+        /bin/rm -f "$_oc_tui.tmp"
+        boot_note WARNING "tui.json isn't plain JSON — double Ctrl+C to quit not set"
+    fi
+    unset _oc_tui
 
     # Slot save baseline: use the DB's current MAX(time_created) so the unit
     # (ms/sec) doesn't matter — anything newer is a session started here.
@@ -281,7 +244,7 @@ if [ "$TOOL" = "opencode" ]; then
     # project must start FRESH, not exit with an error.
     if [ -n "${SLOT_RESUME_ID:-}" ] && [ -f "$_OCD_DB" ]; then
         if ! sqlite3 "$_OCD_DB" "SELECT 1 FROM session WHERE id='${SLOT_RESUME_ID}'" 2>/dev/null | grep -q 1; then
-            echo "[opencode] remembered session $SLOT_RESUME_ID not found — starting fresh"
+            boot_note WARNING "session $SLOT_RESUME_ID is gone — starting fresh"
             SLOT_RESUME_ID=""
         fi
     fi
@@ -290,7 +253,7 @@ if [ "$TOOL" = "opencode" ]; then
         _have_sessions="$(sqlite3 "$_OCD_DB" \
             "SELECT COUNT(*) FROM session WHERE directory='$_wd_esc'" 2>/dev/null || echo 1)"
         if [ "${_have_sessions:-1}" = "0" ]; then
-            echo "[opencode] no sessions in this project yet — starting fresh"
+            boot_note "no sessions in this project yet — starting fresh"
             CONTINUE_SESSION=false
         fi
         unset _wd _wd_esc _have_sessions
@@ -300,18 +263,18 @@ if [ "$TOOL" = "opencode" ]; then
     OPENCODE_ARGS=()
     if [ -n "${SLOT_RESUME_ID:-}" ]; then
         OPENCODE_ARGS=(-s "$SLOT_RESUME_ID")
-        echo "[slot ${SLOT:-?}] Resuming session $SLOT_RESUME_ID"
+        boot_ok session "resuming ${SLOT_RESUME_ID}${SLOT:+ · slot $SLOT}"
     elif [ "${CONTINUE_SESSION:-false}" = "true" ]; then
         OPENCODE_ARGS=(-c)
+        boot_ok session "most recent session"
     elif [ -n "${OPENCODE_INIT_PROMPT:-}" ]; then
         OPENCODE_ARGS=(--prompt "$OPENCODE_INIT_PROMPT")
+        boot_ok session "new session with a starting prompt"
+    else
+        boot_ok session "new session"
     fi
 
-    if [ $# -gt 0 ] || [ ${#OPENCODE_ARGS[@]} -gt 0 ]; then
-        echo "Starting OpenCode with arguments: ${OPENCODE_ARGS[*]} $*"
-    else
-        echo "Starting OpenCode..."
-    fi
+    boot_end "Launching OpenCode …"
     # Plain launch runs opencode in the FOREGROUND — see the else-branch
     # comment. tmux/codeman paths wrap it in a server that owns the TTY, so
     # they are unaffected.
@@ -320,9 +283,9 @@ if [ "$TOOL" = "opencode" ]; then
     elif [ "${TMUX_CODEMAN:-false}" = "true" ]; then
         if ! command -v codeman >/dev/null 2>&1; then
             echo "[codeman] binary missing — image may have been built before codeman was baked in." >&2
-            echo "[codeman] rebuild: docker rmi llm-docker:latest && ocd" >&2
+            echo "[codeman] rebuild: ocd --rebuild-force" >&2
         else
-            echo "[codeman] starting web UI on http://localhost:3000 …"
+            echo "[codeman] starting web UI on http://127.0.0.1:3000 …"
             codeman web "${OPENCODE_ARGS[@]}" "$@"
         fi
     elif [ "${USE_TMUX:-false}" = "true" ] && command -v tmux >/dev/null 2>&1; then
@@ -371,7 +334,7 @@ elif [ "$TOOL" = "claude" ]; then
        && [ -f /opt/llm-docker/templates/claude-settings.json ]; then
         cp /opt/llm-docker/templates/claude-settings.json /root/.claude/settings.local.json
         if [ "$VERBOSE" = "true" ]; then
-            echo "[claude] first launch — seeded settings.local.json from template"
+            boot_note "first launch — settings.local.json created from the template"
         fi
     fi
 
@@ -391,17 +354,13 @@ EOF
         fi
         set -- --dangerously-skip-permissions "$@"
         if [ "$VERBOSE" = "true" ]; then
-            echo "[claude] DANGER_MODE=true — --dangerously-skip-permissions applied"
+            boot_note WARNING "danger mode — permission prompts are off"
         fi
     fi
 
     if [ -n "$_4NTHR0P1C_H4NDLE" ]; then
         export _4NTHR0P1C_H4NDLE
 
-        if [ "$VERBOSE" = "true" ]; then
-            echo "_4NTHR0P1C_H4NDLE is set (length: ${#_4NTHR0P1C_H4NDLE} chars)"
-            echo "Configuring Claude Code to use API key authentication..."
-        fi
 
         # Intentional credential clear when switching to API-key auth. Use the
         # REAL rm (not the /usr/local/bin/rm guard) — these are specific config
@@ -433,18 +392,9 @@ EOF
 EOF
         fi
 
-        if [ "$VERBOSE" = "true" ]; then
-            echo "Claude Code configured to use API key authentication"
-        fi
+        boot_ok login "API key"
     fi
 
-    if [ "$VERBOSE" = "true" ]; then
-        if [ $# -gt 0 ]; then
-            echo "Starting Claude Code with arguments: $@"
-        else
-            echo "Starting Claude Code..."
-        fi
-    fi
     # Snapshot existing sessions before Claude starts (for new session detection per slot)
     _SLOT_SNAPSHOT=""
     if [ -n "$SLOT" ] && [ -z "$SLOT_RESUME_ID" ]; then
@@ -453,6 +403,8 @@ EOF
         mkdir -p "$SESSION_PROJECT_DIR" 2>/dev/null || true
         _SLOT_SNAPSHOT=$(ls "$SESSION_PROJECT_DIR"/*.jsonl 2>/dev/null | sort)
     fi
+
+    boot_end "Launching Claude …"
 
     # Run in background to capture PID for signal handling.
     # tmux path intentionally skips the & + wait pattern: tmux must own the
@@ -464,7 +416,7 @@ EOF
     elif [ "${TMUX_RECON:-false}" = "true" ]; then
         if ! command -v recon >/dev/null 2>&1; then
             echo "[recon] binary missing — image may have been built before recon was baked in." >&2
-            echo "[recon] rebuild: docker rmi llm-docker:latest && cld" >&2
+            echo "[recon] rebuild: cld --rebuild-force" >&2
             CLAUDE_EXIT=127
         elif ! command -v tmux >/dev/null 2>&1; then
             echo "[recon] tmux missing inside the container — recon needs it." >&2
@@ -476,16 +428,16 @@ EOF
     elif [ "${TMUX_CODEMAN:-false}" = "true" ]; then
         if ! command -v codeman >/dev/null 2>&1; then
             echo "[codeman] binary missing — image may have been built before codeman was baked in." >&2
-            echo "[codeman] rebuild: docker rmi llm-docker:latest && cld" >&2
+            echo "[codeman] rebuild: cld --rebuild-force" >&2
             CLAUDE_EXIT=127
         else
-            echo "[codeman] starting web UI on http://localhost:3000 …"
+            echo "[codeman] starting web UI on http://127.0.0.1:3000 …"
             codeman web "$@"
             CLAUDE_EXIT=$?
         fi
     elif [ "${TMUX_CLAUDE:-false}" = "true" ]; then
         if ! command -v claude-tmux >/dev/null 2>&1; then
-            echo "[claude-tmux] binary missing — rebuild: docker rmi llm-docker:latest && cld" >&2
+            echo "[claude-tmux] binary missing — rebuild: cld --rebuild-force" >&2
             CLAUDE_EXIT=127
         elif ! command -v tmux >/dev/null 2>&1; then
             echo "[claude-tmux] tmux missing inside the container — claude-tmux needs it." >&2

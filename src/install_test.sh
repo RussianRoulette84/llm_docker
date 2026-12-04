@@ -3,8 +3,8 @@
 # Runs on macOS bash 3.2 (no homebrew bash required).
 # Spins up a throwaway container with the same mounts cld uses, probes it,
 # prints a categorized report (base, SECURITY, RUBY, RUST, CPP, LLVM_CLANG, NS,
-# MEDIA, sandbox, net, templates, persistence, image), and — when SSH is
-# enabled — runs the end-to-end SSH smoke test too.
+# MEDIA, sandbox, net, templates, persistence, image, SSH inbound when
+# enabled, iTerm Python API).
 #
 # Usage:  ./src/install_test.sh
 # Exit:   0 = report rendered (missing API key / no /login token are benign
@@ -16,7 +16,7 @@ set -u
 SCRIPT_DIR="$( cd "$( dirname "$( realpath "${BASH_SOURCE[0]}" )" )" && pwd )"
 
 # Vault re-exec: if vault mode is on AND we aren't already wrapped, restart via
-# env-gorilla so downstream probes (including the SSH smoke test) see vault-
+# env-gorilla so downstream probes see vault-
 # stored env vars.
 if [ -z "${LLM_DOCKER_ENV_GORILLA:-}" ] \
    && command -v env-gorilla >/dev/null 2>&1 \
@@ -40,9 +40,10 @@ if [ ! -f "$SCRIPT_DIR/llm-docker.conf" ]; then
     echo "${RED}llm-docker.conf not found — run install.sh first.${RESET}" >&2
     exit 1
 fi
-if ! docker image inspect llm-docker:latest >/dev/null 2>&1; then
-    echo "${RED}llm-docker:latest image missing — run install.sh first.${RESET}" >&2
-    exit 1
+if ! docker image inspect llm-docker-claude:latest >/dev/null 2>&1; then
+    printf "\n${PURPLE}◇ Health check ${DIM}(skipped — the llm-docker image isn't built yet)${RESET}\n"
+    printf "  ${DIM}Build it first (install.sh, image step), then run this again.${RESET}\n"
+    exit 0
 fi
 
 _read_conf() { grep "^$1=" "$SCRIPT_DIR/llm-docker.conf" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'"; }
@@ -59,9 +60,9 @@ printf "${DIM}──────────────────────
 
 # ── Host-side: image metadata + persistence ─────────────────────────────────
 _header "Image"
-IMG_CREATED=$(docker image inspect llm-docker:latest --format '{{.Created}}' 2>/dev/null)
-IMG_SIZE=$(docker image inspect llm-docker:latest --format '{{.Size}}' 2>/dev/null)
-_ok "llm-docker:latest" "built $IMG_CREATED · $(( IMG_SIZE / 1024 / 1024 )) MB"
+IMG_CREATED=$(docker image inspect llm-docker-claude:latest --format '{{.Created}}' 2>/dev/null)
+IMG_SIZE=$(docker image inspect llm-docker-claude:latest --format '{{.Size}}' 2>/dev/null)
+_ok "llm-docker-claude:latest" "built $IMG_CREATED · $(( IMG_SIZE / 1024 / 1024 )) MB"
 
 _header "Persistence (host ~/.llm-docker)"
 for p in \
@@ -190,7 +191,7 @@ OUT=$(docker run --rm -i \
     -v "$SCRIPT_DIR/docker/docker-entrypoint.sh:/usr/local/bin/docker-entrypoint.sh:ro" \
     -v "$SCRIPT_DIR/llm-container-claude-settings.json:/opt/llm-docker/templates/claude-settings.json:ro" \
     --entrypoint bash \
-    llm-docker:latest -s <<< "$PROBE" 2>&1) || { echo "${RED}Probe failed:${RESET}"; echo "$OUT"; exit 1; }
+    llm-docker-claude:latest -s <<< "$PROBE" 2>&1) || { echo "${RED}Probe failed:${RESET}"; echo "$OUT"; exit 1; }
 
 _section() { awk -v s="== $1 ==" 'start && /^== / {exit} $0 ~ s {start=1; next} start' <<< "$OUT"; }
 
@@ -251,14 +252,30 @@ _header "Image timestamp"
 BD=$(_section image | head -1)
 _ok "IMAGE_BUILD_DATE" "$BD"
 
-# SSH end-to-end (only when enabled) — runs the real smoke test in-line so the
-# health check is the single place that exercises SSH. Uses an auto-picked free
-# host port, so a running cld/ocd container no longer blocks it. Non-fatal: a
-# failure here is reported visually but doesn't fail the overall health check.
-SSH_ENABLED=$(_read_conf LLM_DOCKER_SSH_ENABLED)
-if [ "$SSH_ENABLED" = "true" ] && [ -f "$SCRIPT_DIR/smoke_test.sh" ]; then
-    _header "SSH (end-to-end)"
-    bash "$SCRIPT_DIR/smoke_test.sh" || _warn "ssh smoke" "see output above (non-fatal)"
+# SSH end-to-end (only when inbound SSH is enabled): starts a throwaway
+# container with sshd on a free host port and logs in with your key.
+# Non-fatal: a failure is shown but doesn't fail the health check.
+if [ "$(_read_conf LLM_D0CKER_SHH_EN4BLED)" = "true" ]; then
+    _header "SSH inbound (end-to-end)"
+    bash "$SCRIPT_DIR/smoke_test.sh" || _warn "ssh login" "see output above (non-fatal)"
+else
+    _skipped "SSH inbound"
+fi
+
+# iTerm Python API — what sizes the `cld -a` side panels. macOS + iTerm only.
+_ITERM_PY="$HOME/.llm-docker/iterm-venv/bin/python"
+. "$SCRIPT_DIR/setup/iterm.sh"
+if _iterm_installed; then
+    _header "iTerm Python API (side panel sizing)"
+    if [ ! -x "$_ITERM_PY" ]; then
+        _fail "python env" "missing — re-run install.sh and enable the Builder API (step 7)"
+    elif ! _iterm_running; then
+        _warn "connection" "iTerm isn't running — can't test"
+    elif "$_ITERM_PY" "$SCRIPT_DIR/builder-api/iterm_layout.py" check >/dev/null 2>&1; then
+        _ok "connection" "OK — iTerm accepts the panel sizing"
+    else
+        _fail "connection" "refused — iTerm → Settings (Cmd+,) → General → Magic → tick Enable Python API"
+    fi
 fi
 
 printf "\n${GREEN}Health check complete.${RESET}\n"

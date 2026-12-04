@@ -8,7 +8,7 @@ to start your own PHP project with the autonomous-dev-loop already configured.
 ```
 php-example/
 ├── .mcp.json              ← MCP servers Claude/OpenCode will use
-├── .env.example           ← rename to .env, set BUILDER_API_PASSWORD
+├── .env.example           ← rename to .env, set BUILDER_API_P4SS
 ├── composer.json          ← PHPUnit + Pint (dev-only)
 ├── phpunit.xml            ← PHPUnit config
 ├── public/
@@ -58,7 +58,7 @@ php-example/
 4. **Set the password** — same value as `[defaults].password` in your host toml:
    ```sh
    cp .env.example .env
-   $EDITOR .env       # set BUILDER_API_PASSWORD
+   $EDITOR .env       # set BUILDER_API_P4SS
    ```
 
 5. **Launch**:

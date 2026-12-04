@@ -3,11 +3,15 @@
 # under stubbed interactive functions. Catches syntax errors, missing vars,
 # and calls to undefined helpers BEFORE they hit a real install.
 set -u
-SRC="$(cd "$(dirname "$0")/../../src" && pwd)"
-export SCRIPT_DIR="$SRC"
 _TMP_HOME="$(mktemp -d)"
 export HOME="$_TMP_HOME"
 trap '/bin/rm -rf "$_TMP_HOME"' EXIT
+# Run every step against a throwaway COPY of src/ — steps write .env,
+# llm-docker.conf and friends relative to SCRIPT_DIR, and a dry run must never
+# touch the real repo.
+cp -R "$(cd "$(dirname "$0")/../../src" && pwd)" "$_TMP_HOME/src"
+SRC="$_TMP_HOME/src"
+export SCRIPT_DIR="$SRC"
 
 # STUB external commands the install.d steps probe. `command -v` bypasses
 # shell functions, so we plant real executables in a PATH-first stub dir.
@@ -57,7 +61,7 @@ _read_env_var()  { :; }                            # empty by default (overrides
 set +u
 
 fail=0
-STEPS="01-docker 02-dirs 03-env 04-workspace 05-apikeys 06a-ssh-inbound 06b-ssh-outbound 07-builderapi 08-tmux 09-devpacks 10-image 11-link 99-complete"
+STEPS="00-vault 01-docker 02-dirs 03-env 04-workspace 05-apikeys 06a-ssh-inbound 06b-ssh-outbound 07-builderapi 08-tmux 09-devpacks 10-image 11-link 12-companion 99-complete"
 for s in $STEPS; do
     # Syntax check FIRST (cheap, catches broken bash) then sourced smoke.
     if ! bash -n "$SRC/install.d/${s}.sh" 2>&1; then

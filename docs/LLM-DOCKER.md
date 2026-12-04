@@ -137,13 +137,17 @@ N` for slots in both launchers.
 | Toggle internet block | `src/llm-docker.conf` (`INTERNET_ACCESS=false`) | No (forces bridge networking on next launch) |
 | Change a container resource cap (RAM, /dev/shm, pids, cores) | `src/llm-docker.conf` (`LIMIT_MEMORY`, `LIMIT_SHM`, `LIMIT_PIDS`, `LIMIT_CPUS`) | No |
 | Open a container dev server in your Mac's browser | `src/llm-docker.conf` (`PUBLISH_PORTS="8100:8100"`) | No (forces bridge networking on next launch) |
+| Install / rebuild the screenshot companion app | Re-run installer step 12, or the `companion-install` + `companion-restart` Builder API jobs | No |
+| Change the companion app's signing certificate | `src/llm-docker.conf` (`COMPANION_SIGN_ID`, certificate SHA-1) or installer step 12 | No (next app rebuild) |
 | Auto-start builder-api on every launch | `src/llm-docker.conf` (`BUILDER_API_AUTOSTART=true`) | No |
 | Switch vault ↔ .env mode | `src/llm-docker.conf` (`IS_S3C_GORILLA_ENABLED=true/false`) or re-run installer step 3 | No |
 
-The wizard at `src/install.sh` walks you through all of this. Re-running it
+The wizard at `src/install.sh` walks you through all of this (`--skip-build`
+skips the image build on re-runs). Re-running it
 is fine (idempotent) — every prompt pre-fills from `.env` OR the vault
 (labelled `(from env-gorilla vault — Enter to keep)` etc.). In vault mode the
-installer auto-wraps itself through env-gorilla after step 3 says YES.
+installer auto-wraps itself through env-gorilla right after step 0 says YES
+(asked only when `~/.config/s3c-gorilla` exists).
 
 ## 5. Sessions, slots, persistence
 
@@ -170,6 +174,9 @@ finds the same chats.
     │    dir below is the disaster-recovery mirror — see opencode-db.sh)
 │   │   └── opencode.db
 │   └── .cache/opencode/
+├── dropbox/                            ← companion app screenshots, clipboard images, dropped files, recordings (/root/.llm-docker/dropbox in-container)
+├── alerts/alerts.jsonl                 ← companion app alert inbox (/root/.llm-docker/alerts in-container)
+├── state/<container>.json             ← per-session state for the companion: busy/idle, context %, usage limits (/root/.llm-docker/state in-container)
 ├── ssh/                                ← SSHD host keys mount (populated from vault at launch)
 └── api_config/                         ← builder-api host config + per-project shards
     ├── builder-api.toml                ← base file (defaults, verb vocab, language packs)
@@ -193,6 +200,25 @@ outright; everything else routes to the macOS Trash via the builder-api or
 `trash-cli` as fallback. Non-shell delete tools (python `os.remove`, node
 `fs.unlinkSync`, `busybox rm`, `find -delete`, direct syscalls) bypass this
 shim — it's one onion layer, not a complete wall.
+
+**Companion state files:** every session keeps `~/.llm-docker/state/<container>.json`
+up to date for the menu-bar companion (session list, context meter, never
+sleep, Turn off). Writers: `llm-state busy` (Claude `UserPromptSubmit` hook,
+OpenCode `session.status` busy), `llm-state idle` (`Stop`, permission prompt,
+OpenCode idle), and `llm-statusline` (the Claude status line, which merges
+model, effort, context % and usage limits). The host launcher's exit trap
+rewrites the file as `{"container", "busy": false, "ended": <time>}` once the
+chat is saved — Turn off waits for that before closing the tab.
+
+| Field | From |
+|---|---|
+| `tool`, `project`, `iterm_session` | env of the container (`TOOL`, `LLM_DOCKER_PROJECT_NAME`, `ITERM_SESSION_ID`) |
+| `busy`, `busy_since` | hooks / OpenCode plugin |
+| `chat_id`, `transcript` | the prompt hook (OpenCode: chat id only) — the app stops counting a chat as busy once its file is quiet for 10 min |
+| `model`, `effort`, `ctx_pct`, `sess_pct`, `sess_reset`, `week_pct`, `week_reset` | status line (Claude); OpenCode's plugin sends `model` + `ctx_pct` |
+| `scoped_name`, `scoped_pct`, `scoped_reset` | `llm-state usage` — the per-model weekly limit (Fable) from claude.ai, every 5 min while the status line runs |
+| `updated` | every write (a busy flag older than 2 h is ignored) |
+| `ended` | host launcher, when the session is over |
 
 ## 6. Tmux modes — when to use which
 
@@ -297,8 +323,23 @@ launches normally.
 
 **Panel layout (`cld -a`):** 3-pane split — cld-status (blue title, CPU
 sparkline + slot map), builder-api (purple title, banner + jobs + event
-tail), cld-verbose (pink title, request/response tunnel). Event tail
+tail), cld-verbose (purple title, request/response tunnel, colored: dates,
+log levels, JSON keys/values, build headers). Event tail
 auto-shrinks to fit small panes.
+
+**Screenshot companion jobs:** the llm-docker shard ships `swift-check`
+(hash-pinned `src/companion/check.sh`: typecheck every Swift file, then build
+and run `src/companion/tests` — the config writer and the tab colors, whose
+sample file `scripts/ci/check-tab-colors.sh` keeps in step with `cld-status`), `companion-install` (runs the hash-pinned
+`src/companion/build.sh` → `/Applications`), `companion-restart`
+(`launchctl kickstart`), `companion-status` and `companion-ps`, plus log alias `companion`
+→ `logs/companion.log`. Re-pin `build.sh`'s sha256 after editing it.
+
+**Docker jobs:** the llm-docker shard also ships `docker-ps`, `docker-images`,
+`docker-df`, `docker-stats`, `docker-logs`, `docker-start` / `docker-stop` /
+`docker-restart` (existing containers only, by name), `image-build-claude`,
+`image-build-opencode` and `docker-prune-cache`. There is deliberately no
+`docker run` / `exec` job: one volume flag would be root on the Mac.
 
 **Hot-reload:** the daemon polls the resolved config's mtime every ~1.5s
 and re-resolves. New jobs / aliases apply to next enqueue. In-flight builds
@@ -307,7 +348,7 @@ require a daemon restart.
 
 ## 8. env-gorilla integration
 
-If you use [s3c-gorilla](https://github.com/RussianRoulette84/s3c-gorilla)
+If you use [s3c-gorilla](https://github.com/yaro-slav-it/s3c-gorilla)
 for KeePassXC-backed secret injection, THIS is where each surface auto-wraps
 itself through `env-gorilla llm-docker,<project>` — a comma-separated
 profile list so a single Touch ID covers cage + project secrets.
@@ -316,8 +357,8 @@ profile list so a single Touch ID covers cage + project secrets.
 once to prevent infinite re-exec loops):
 
 - **`cld` / `ocd`** → `src/setup/preflight.sh`
-- **`install.sh`** → `src/install.d/03-env.sh` (only after user says YES to
-  vault mode in step 3, so first-timers can opt out cleanly)
+- **`install.sh`** → `src/install.d/00-vault.sh` (only after user says YES to
+  vault mode in step 0, asked first so nothing runs twice)
 - **`install_test.sh`** — post-install health check
 - **`smoke_test.sh`** — SSH end-to-end test
 - **`src/builder-api/run-local.sh`** — daemon launcher
@@ -360,7 +401,7 @@ llm-docker/
 ├── CHANGELOG.md                           ← version history
 ├── CLAUDE.md                              ← project rules + boot sequence (AI agents)
 ├── docs/                                  ← deep-dives (you're reading LLM-DOCKER.md right now)
-│   ├── SETUP-PROJECT-API.md               ← how to wire a project into builder-api
+│   ├── SETUP_PROJECT_FOR_LLM-DOCKER-API.md ← how to wire a project into builder-api
 │   ├── anthropic/                         ← upstream Claude Code reference
 │   ├── opencode/                          ← upstream OpenCode reference
 │   ├── tmux/                              ← tmux-specific docs
@@ -378,12 +419,15 @@ llm-docker/
     ├── cld-verbose                        ← pink verbose console for -a panel
     ├── install.sh                         ← installer driver — sources install.d/*.sh in order
     ├── install.d/                         ← install steps (each numbered)
+    │   ├── 00-vault.sh                    ← vault or .env (asked first; re-execs via env-gorilla)
     │   ├── 01-docker.sh / 02-dirs.sh / 03-env.sh / 04-workspace.sh
     │   ├── 05-apikeys.sh                  ← API key prompts (uses _prefill_key)
     │   ├── 06a-ssh-inbound.sh             ← macOS → container SSH server
     │   ├── 06b-ssh-outbound.sh            ← container → your servers (+ provisioner)
     │   ├── 07-builderapi.sh / 08-tmux.sh / 09-devpacks.sh / 10-image.sh
-    │   ├── 11-link.sh / 99-complete.sh    ← final linking + paste-block + health check offer
+    │   ├── 11-link.sh                     ← links cld/ocd into /usr/local/bin
+    │   ├── 12-companion.sh                ← screenshot app + LaunchAgent (macOS) + /ss skill
+    │   ├── 99-complete.sh                 ← paste-block + health check offer
     ├── setup.sh                           ← module loader; sources src/setup/*.sh
     ├── setup/                             ← shared helper modules
     │   ├── config.sh                      ← _read_env_var, _source_all_config, dir setup
@@ -407,8 +451,7 @@ llm-docker/
     │   ├── install_cli.sh                 ← claude-code + opencode + skills + mcp servers
     │   ├── install_devpack.sh             ← apt/cargo/go/gem/npm toolkits (gated by INSTALL_*)
     │   ├── rm-guard.sh                    ← /usr/local/bin/rm → trash routing
-    │   ├── zprofile                       ← root's container shell init
-    │   └── colorize.sh                    ← banner gradient renderer
+    │   └── zprofile                       ← root's container shell init
     ├── builder-api/
     │   ├── server.py                      ← HTTP routing + BuilderHandler class
     │   ├── app_context.py                 ← AppContext (config + events + queue + runtime)
@@ -426,10 +469,13 @@ llm-docker/
     │   ├── api_config/                    ← starter host-config templates (base + shards)
     │   ├── tests/                         ← pytest unit tests (config/jobs/security)
     │   └── quake_api/                     ← historical v1.0 origin (frozen)
+    ├── companion/                         ← macOS menu-bar app (dropbox captures, sessions, alerts, Settings — Swift) + build.sh + LaunchAgent
+    ├── skills/ss/SKILL.md                 ← global /ss skill (installed by install.d/12-companion.sh)
     ├── tools/
     │   ├── provision-llmdocker.sh         ← remote-server llmdocker user setup (portable)
     │   └── README.md
     ├── ascii/llm-docker.txt               ← shared banner art
+    ├── lib/boot.sh                        ← cld / ocd startup screen (Mac + container)
     ├── lib/ywizz/                         ← TUI helpers (theme, prompts, animations)
     ├── examples/                          ← per-language MCP server templates
     ├── smoke_test.sh                      ← SSH end-to-end smoke
@@ -548,6 +594,13 @@ Plus one git hook + installer:
 | A dev server bound inside the container is unreachable from the Mac's browser | Docker Desktop runs containers in a Linux VM; `--network host` joins the VM's namespace, not macOS's. Only `-p` published ports cross. | Set `PUBLISH_PORTS="<port>:<port>"` in `src/llm-docker.conf` and relaunch. Note it forces bridge networking, so the container must reach Mac services via `host.docker.internal`, not `127.0.0.1`. |
 | Chromium tabs crash / hang under Playwright inside the container | `/dev/shm` was Docker's 64 MB default. | Fixed — `LIMIT_SHM=1gb` in `src/llm-docker.conf` is applied on every launch. |
 | A terminal dies with exit 137 mid-build | The container hit `LIMIT_MEMORY` (3g default) and was OOM-killed on its own — by design, so the other terminals survive. | Raise `LIMIT_MEMORY`, or give the Docker Desktop VM more RAM. |
+| `Cmd+Shift+1` does nothing | Companion not running, or another app owns the shortcut. | `companion-status` job, then read `logs/companion.log` (`RegisterEventHotKey failed` = shortcut taken). |
+| Capture is a blank / wallpaper-only image | Screen Recording permission missing. | System Settings → Privacy & Security → Screen Recording → allow *LLM Docker Companion*, then `companion-restart`. |
+| macOS re-asks for Screen Recording after every rebuild | `COMPANION_SIGN_ID` is empty, so the app is signed ad-hoc and its identity changes each build. | Re-run installer step 12 and pick (or create) a certificate, then allow Screen Recording one last time. |
+| `/ss` says the folder isn't mounted | Container started before the dropbox mount existed. | Relaunch `cld` / `ocd`. |
+| Companion session row says `—` / `ctx --` | Session started before the state mount existed, or it's OpenCode (no context %). | Relaunch `cld` / `ocd`. |
+| Mac slept although Claude was working | A MacBook with its lid closed always sleeps; or "Never sleep" is off. | Keep the lid open; check `pmset -g assertions` for "LLM Docker". |
+| Tab color didn't change | Colors are read at launch. | Start a new `cld` / `ocd` after editing Settings → Tab colors. |
 | `sleep: invalid time interval 'Read ./CLAUDE.md...'` on launch | Ancient smart-rebuild bug (fixed in v2.2). | `cld --rebuild-force` once. |
 | `docker/00-LLM-DOCKER.md not found` | Legacy path — this doc is now `docs/LLM-DOCKER.md`. | Update your bookmark. |
 
@@ -582,7 +635,7 @@ These apply to anyone editing this repo, including AI agents:
   SSH, builder-api summary).
 - **src/builder-api/README.md** — full builder-api API reference (validation
   shapes, `/jobs` schema, hot-reload behavior, sha256 pinning, examples).
-- **docs/SETUP-PROJECT-API.md** — how to wire a project into builder-api
+- **docs/SETUP_PROJECT_FOR_LLM-DOCKER-API.md** — how to wire a project into builder-api
   (per-project shard TOML, MCP servers, `.env.example` layout).
 - **CHANGELOG.md** — version-by-version delta.
 - **CLAUDE.md** (project root) — the hard rules + boot sequence for AI

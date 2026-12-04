@@ -1,0 +1,82 @@
+#!/bin/bash
+# llm-statusline — Claude Code status line inside cld, ywizz colors: model ·
+# context bar · current-session and weekly usage limits with their reset times
+# (Central European time). Wired by cld.run.sh (--settings statusLine).
+# It also hands the numbers to llm-state, so the Mac companion app can show
+# each session's context % and usage limits.
+#   ◆ Opus 5.5 (high) │ ████████░░ 81% │ session ██░░░░░░░░ 23% · resets 18:40 │ week ████░░░░░░ 41% · resets Fri 09:00
+
+input=$(cat)
+
+PURPLE=$'\033[38;5;177m'
+CYAN=$'\033[38;5;45m'
+ORANGE=$'\033[38;5;208m'
+GREY=$'\033[38;5;244m'
+BOLD=$'\033[1m'
+OFF=$'\033[0m'
+SEP=" ${PURPLE}│${OFF} "
+
+# meter PCT — ten blocks plus the number; cyan, orange from 80%.
+meter() {
+    local pct="$1" filled=$(( $1 / 10 )) on="" off="" i color="$CYAN"
+    [ "$filled" -gt 10 ] && filled=10
+    [ "$pct" -ge 80 ] && color="$ORANGE"
+    for (( i = 0; i < 10; i++ )); do
+        if [ "$i" -lt "$filled" ]; then on="${on}█"; else off="${off}░"; fi
+    done
+    printf '%s%s%s%s%s %s%s%%%s' "$color" "$on" "$GREY" "$off" "$OFF" "$BOLD$color" "$pct" "$OFF"
+}
+
+# Unit-separator join: a tab would collapse empty fields and shift the rest.
+IFS=$'\x1f' read -r model effort ctx sess sreset week wreset < <(printf '%s' "$input" | jq -r '[
+    .model.display_name,
+    (.effort.level // ""),
+    (.context_window.used_percentage // ""),
+    (.rate_limits.five_hour.used_percentage // ""),
+    (.rate_limits.five_hour.resets_at // ""),
+    (.rate_limits.seven_day.used_percentage // ""),
+    (.rate_limits.seven_day.resets_at // "")
+] | map(tostring) | join("\u001f")')
+
+# Companion state: only when a number changed, in the background so the bar
+# never waits on it.
+state="$(printf '%s\x1f' "$model" "$effort" "$ctx" "$sess" "$sreset" "$week" "$wreset")"
+cache="/tmp/llm-statusline.${LLM_CONTAINER_NAME:-x}.last"
+if [ "$state" != "$(cat "$cache" 2>/dev/null)" ]; then
+    printf '%s' "$state" > "$cache"
+    jq -cn --arg model "$model" --arg effort "$effort" --arg ctx "$ctx" \
+        --arg sess "$sess" --arg sreset "$sreset" --arg week "$week" --arg wreset "$wreset" '
+        def num: if . == "" then null else tonumber | round end;
+        {model: $model, effort: $effort, ctx_pct: ($ctx | num),
+         sess_pct: ($sess | num), sess_reset: ($sreset | num),
+         week_pct: ($week | num), week_reset: ($wreset | num)}' \
+        | /usr/local/bin/llm-state merge >/dev/null 2>&1 &
+fi
+
+# The per-model weekly limit (Fable) isn't in the status line JSON: llm-state
+# asks claude.ai for it, at most every 5 minutes, in the background.
+stamp="/tmp/llm-statusline.${LLM_CONTAINER_NAME:-x}.usage"
+if [ -n "$sess" ] && [ -z "$(find "$stamp" -mmin -5 2>/dev/null)" ]; then
+    touch "$stamp"
+    /usr/local/bin/llm-state usage </dev/null >/dev/null 2>&1 &
+fi
+
+line="${PURPLE}◆${OFF} ${BOLD}${PURPLE}${model}${OFF}"
+# Effort is missing on models that don't have the setting.
+[ -n "$effort" ] && line="$line ${GREY}(${effort})${OFF}"
+line="$line${SEP}"
+if [ -n "$ctx" ]; then
+    line="$line$(meter "$(printf '%.0f' "$ctx")")"
+else
+    line="$line${GREY}ctx --${OFF}"
+fi
+# Only on Pro / Max plans, and only after the first reply of a session.
+if [ -n "$sess" ]; then
+    line="$line${SEP}${PURPLE}session${OFF} $(meter "$(printf '%.0f' "$sess")")"
+    [ -n "$sreset" ] && line="$line ${GREY}· resets $(TZ=Europe/Berlin date -d "@$sreset" '+%H:%M')${OFF}"
+fi
+if [ -n "$week" ]; then
+    line="$line${SEP}${PURPLE}week${OFF} $(meter "$(printf '%.0f' "$week")")"
+    [ -n "$wreset" ] && line="$line ${GREY}· resets $(TZ=Europe/Berlin date -d "@$wreset" '+%a %H:%M')${OFF}"
+fi
+printf '%s' "$line"
