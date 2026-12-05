@@ -10,13 +10,14 @@ Runs on the macOS host with the `iterm2` module (installer step 7 puts it in
 ~/.llm-docker/iterm-venv) and needs iTerm's Python API turned on.
 
 Usage:
-    iterm_layout.py panels --session <uuid> --cols 62 --status-rows N \\
-                           [--status-cmd CMD] [--api-cmd CMD] [--verbose-cmd CMD]
+    iterm_layout.py panels --session <uuid> --cols 62 --status-rows N --mcp-rows N \\
+                           [--status-cmd CMD] [--mcp-cmd CMD] [--api-cmd CMD] [--verbose-cmd CMD]
         Split a right-hand column off that session, stack the panels in it
-        (status / api / verbose), size everything in one go and print the
-        new panes' ttys, one per line.
+        (status / mcp / api / verbose), size everything in one go and print
+        the new panes' ttys, one per line.
     iterm_layout.py fit --session <uuid> --rows N
-        Make that pane N rows tall; the other panes in its column share the rest.
+        Make that pane N rows tall; the other self-sizing panes (status, mcp)
+        keep theirs, the rest of its column shares what is left.
     iterm_layout.py close --ttys /dev/ttys012,/dev/ttys013
         Close exactly the panes on those ttys (the panels this window opened).
     iterm_layout.py check
@@ -43,6 +44,8 @@ MIN_PANE_ROWS = 3
 # travel in the one-shot handoff files the commands themselves read.
 PASS_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE")
 EXIT_REFUSED = 3
+# Panes that size themselves to their content; `fit` leaves their height alone.
+FIXED_VAR = "user.llm_fixed"
 
 
 def _debug(msg: str) -> None:
@@ -63,18 +66,29 @@ def column_split(total: int, cols: int) -> tuple[int, int]:
     return left, total - left
 
 
-def stack_split(total: int, first: int, count: int) -> list[int]:
-    """`count` stacked heights summing to `total`: the first is `first` rows
-    (clamped so every other pane keeps MIN_PANE_ROWS), the rest share what is
-    left. `first` <= 0 means no preference: all share evenly."""
+def stack_split(total: int, wanted: list[int]) -> list[int]:
+    """Stacked heights summing to `total`, one per entry of `wanted`: a pane
+    asking for N > 0 rows gets them (clamped so every sharing pane keeps
+    MIN_PANE_ROWS), panes asking for 0 share what is left evenly. When every
+    pane asks, the last one takes the remainder."""
+    count = len(wanted)
     if count <= 1:
         return [total]
-    if first <= 0:
-        return [total // count + (1 if i < total % count else 0) for i in range(count)]
-    rest = count - 1
-    first = max(1, min(first, total - MIN_PANE_ROWS * rest))
-    spare = total - first
-    return [first] + [spare // rest + (1 if i < spare % rest else 0) for i in range(rest)]
+    wanted = list(wanted)
+    if all(w > 0 for w in wanted):
+        wanted[-1] = 0
+    sharing = [i for i, w in enumerate(wanted) if w <= 0]
+    budget = total - MIN_PANE_ROWS * len(sharing)
+    out = [0] * count
+    fixed = [i for i, w in enumerate(wanted) if w > 0]
+    for n, i in enumerate(fixed):
+        left_after = len(fixed) - n - 1
+        out[i] = max(1, min(wanted[i], budget - left_after))
+        budget -= out[i]
+    spare = total - sum(out)
+    for n, i in enumerate(sharing):
+        out[i] = spare // len(sharing) + (1 if n < spare % len(sharing) else 0)
+    return out
 
 
 # ── window frame ──────────────────────────────────────────────────────
@@ -82,12 +96,21 @@ def _frame_key(f: iterm2.util.Frame) -> tuple[float, float, float, float]:
     return (f.origin.x, f.origin.y, f.size.width, f.size.height)
 
 
-async def keep_frame(window: iterm2.Window, tab: iterm2.Tab) -> None:
-    """Apply the preferred pane sizes, then hold the window to its old frame.
-    iTerm snaps the window to whole character cells a moment AFTER the layout
-    call returns; polling fast and putting it straight back keeps that snap
-    to a single frame instead of a visible shrink."""
-    before = _frame_key(await window.async_get_frame())  # copy: the object may change in place
+async def keep_frame(window: iterm2.Window, tab: iterm2.Tab,
+                     before: tuple[float, float, float, float] | None = None) -> None:
+    """Apply the preferred pane sizes, then hold the window to `before` — the
+    frame to restore to. Pass the frame captured BEFORE any pane was split in,
+    so growth caused by the splits themselves is undone too; left unset it
+    reads the current frame (right for callers that add no panes). iTerm snaps
+    the window to whole character cells a moment AFTER the layout call returns;
+    polling fast and putting it straight back keeps that snap to a single frame
+    instead of a visible shrink. A full-screen window is never touched:
+    setting its frame drops it out of full screen."""
+    if await window.async_get_fullscreen():
+        await tab.async_update_layout()
+        return
+    if before is None:
+        before = _frame_key(await window.async_get_frame())  # copy: the object may change in place
     _debug(f"frame before layout {before}")
     await tab.async_update_layout()
     # Put it back ONCE: restoring again and again fights iTerm's own snapping
@@ -138,33 +161,54 @@ async def _find(app: iterm2.App, session_id: str):
     _fail(f"no iTerm session {session_id}")
 
 
-async def _panels(app: iterm2.App, session_id: str, cols: int, status_rows: int,
-                  panes: list[tuple[str, str]]) -> None:
-    """Split the column, start every panel, size it all in ONE layout pass."""
-    window, tab, origin = await _find(app, session_id)
-    made: list[iterm2.Session] = []
-    for i, (name, cmd) in enumerate(panes):
-        parent = origin if i == 0 else made[-1]
-        s = await parent.async_split_pane(
-            vertical=(i == 0), profile=PANEL_PROFILE, profile_customizations=_runs(cmd)
-        )
-        await s.async_set_name(name)
-        made.append(s)
+async def _refreshed(app: iterm2.App, session_id: str, made: list[iterm2.Session]):
+    """Re-read the tab so grid sizes are current: (window, tab, origin, made)."""
     await app.async_refresh()
     window, tab, origin = await _find(app, session_id)
     fresh = {s.session_id: s for s in tab.sessions}
-    made = [fresh[s.session_id] for s in made]
+    return window, tab, origin, [fresh[s.session_id] for s in made]
+
+
+async def _panels(app: iterm2.App, session_id: str, cols: int,
+                  panes: list[tuple[str, str, int]]) -> None:
+    """Split the column, start every panel: width right after the first split,
+    heights in one pass at the end.
+    `panes` = (name, command, rows wanted; 0 = share the rest)."""
+    window, tab, origin = await _find(app, session_id)
+    orig_frame = _frame_key(await window.async_get_frame())  # before any split grows it
+    # The first split cuts the tab in half: set the column's final width right
+    # away, before stacking the rest into it, so it is never seen half-wide.
+    made = [await origin.async_split_pane(
+        vertical=True, profile=PANEL_PROFILE, profile_customizations=_runs(panes[0][1])
+    )]
+    window, tab, origin, made = await _refreshed(app, session_id, made)
+    left, right = column_split(origin.grid_size.width + made[0].grid_size.width, cols)
+    for s in tab.sessions:
+        s.preferred_size = s.grid_size
+    origin.preferred_size = iterm2.util.Size(left, origin.grid_size.height)
+    made[0].preferred_size = iterm2.util.Size(right, made[0].grid_size.height)
+    await keep_frame(window, tab, orig_frame)
+    for _, cmd, _ in panes[1:]:
+        made.append(await made[-1].async_split_pane(
+            vertical=False, profile=PANEL_PROFILE, profile_customizations=_runs(cmd)
+        ))
+    # Splits back to back, names and flags after in one go: fewer round trips
+    # between splits means fewer half-built layouts on screen.
+    await asyncio.gather(
+        *(s.async_set_name(name) for s, (name, _, _) in zip(made, panes)),
+        *(s.async_set_variable(FIXED_VAR, "1") for s, (_, _, want) in zip(made, panes) if want > 0),
+    )
+    window, tab, origin, made = await _refreshed(app, session_id, made)
 
     left, right = column_split(origin.grid_size.width + made[0].grid_size.width, cols)
-    rows = stack_split(sum(s.grid_size.height for s in made),
-                       status_rows if panes[0][0] == "cld-status" else 0, len(made))
+    rows = stack_split(sum(s.grid_size.height for s in made), [p[2] for p in panes])
     _debug(f"left={left} right={right} rows={rows}")
     for s in tab.sessions:
         s.preferred_size = s.grid_size
     origin.preferred_size = iterm2.util.Size(left, origin.grid_size.height)
     for s, h in zip(made, rows):
         s.preferred_size = iterm2.util.Size(right, h)
-    await keep_frame(window, tab)
+    await keep_frame(window, tab, orig_frame)
     # Typing must land in Claude/OpenCode, not in a freshly split side panel.
     await origin.async_activate(select_tab=True, order_window_front=False)
 
@@ -198,12 +242,18 @@ async def _fit(app: iterm2.App, session_id: str, rows: int) -> None:
     if column is None or column.vertical:
         return  # not stacked with anything: nothing to share height with
     stack = [c for c in column.children if isinstance(c, iterm2.Session)]
-    rest = [s for s in stack if s.session_id != session_id]
-    heights = stack_split(sum(s.grid_size.height for s in stack), rows, len(stack))
+    wanted = []
+    for s in stack:
+        if s.session_id == session_id:
+            wanted.append(rows)
+        elif await s.async_get_variable(FIXED_VAR) == "1":
+            wanted.append(s.grid_size.height)
+        else:
+            wanted.append(0)
+    heights = stack_split(sum(s.grid_size.height for s in stack), wanted)
     for s in tab.sessions:
         s.preferred_size = s.grid_size
-    session.preferred_size = iterm2.util.Size(session.grid_size.width, heights[0])
-    for s, h in zip(rest, heights[1:]):
+    for s, h in zip(stack, heights):
         s.preferred_size = iterm2.util.Size(s.grid_size.width, h)
     await keep_frame(window, tab)
 
@@ -224,7 +274,8 @@ def main() -> None:
     pn.add_argument("--session", required=True)
     pn.add_argument("--cols", type=int, required=True)
     pn.add_argument("--status-rows", type=int, default=0)
-    for flag in ("--status-cmd", "--api-cmd", "--verbose-cmd"):
+    pn.add_argument("--mcp-rows", type=int, default=0)
+    for flag in ("--status-cmd", "--mcp-cmd", "--api-cmd", "--verbose-cmd"):
         pn.add_argument(flag, default="")
     pn.add_argument("--api-name", default="builder-api")
     fit = sub.add_parser("fit")
@@ -242,12 +293,13 @@ def main() -> None:
         connected = True
         app = await iterm2.async_get_app(connection)
         if args.cmd == "panels":
-            panes = [(n, c) for n, c in (("cld-status", args.status_cmd),
-                                         (args.api_name, args.api_cmd),
-                                         ("verbose", args.verbose_cmd)) if c]
+            panes = [(n, c, r) for n, c, r in (("cld-status", args.status_cmd, args.status_rows),
+                                               ("mcp", args.mcp_cmd, args.mcp_rows),
+                                               (args.api_name, args.api_cmd, 0),
+                                               ("verbose", args.verbose_cmd, 0)) if c]
             if not panes:
                 _fail("no panel commands given")
-            await _panels(app, args.session.split(":")[-1], args.cols, args.status_rows, panes)
+            await _panels(app, args.session.split(":")[-1], args.cols, panes)
         elif args.cmd == "fit":
             await _fit(app, args.session.split(":")[-1], args.rows)
         elif args.cmd == "close":

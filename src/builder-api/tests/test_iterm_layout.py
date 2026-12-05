@@ -59,29 +59,38 @@ def test_column_split_never_squeezes_the_left_side_below_minimum():
 
 
 # ── stack_split ───────────────────────────────────────────────────────
-@pytest.mark.parametrize("total,first,count", [(60, 6, 3), (61, 6, 3), (60, 0, 3), (10, 50, 3), (40, 1, 2)])
-def test_stack_split_keeps_the_sum(total, first, count):
-    rows = iterm_layout.stack_split(total, first, count)
-    assert len(rows) == count
+@pytest.mark.parametrize("total,wanted", [(60, [6, 0, 0]), (61, [6, 0, 0]), (60, [0, 0, 0]),
+                                          (10, [50, 0, 0]), (40, [1, 0]), (60, [6, 8, 0, 0]),
+                                          (12, [20, 20, 0, 0]), (30, [5, 9])])
+def test_stack_split_keeps_the_sum(total, wanted):
+    rows = iterm_layout.stack_split(total, wanted)
+    assert len(rows) == len(wanted)
     assert sum(rows) == total
 
 
-def test_stack_split_first_pane_gets_its_rows_rest_share():
-    assert iterm_layout.stack_split(60, 6, 3) == [6, 27, 27]
-    assert iterm_layout.stack_split(61, 6, 3) == [6, 28, 27]
+def test_stack_split_fixed_panes_get_their_rows_rest_share():
+    assert iterm_layout.stack_split(60, [6, 0, 0]) == [6, 27, 27]
+    assert iterm_layout.stack_split(61, [6, 0, 0]) == [6, 28, 27]
+    assert iterm_layout.stack_split(60, [6, 8, 0, 0]) == [6, 8, 23, 23]
 
 
-def test_stack_split_leaves_every_other_pane_minimum_rows():
-    rows = iterm_layout.stack_split(10, 50, 3)
+def test_stack_split_leaves_every_sharing_pane_minimum_rows():
+    rows = iterm_layout.stack_split(10, [50, 0, 0])
     assert rows[1:] == [iterm_layout.MIN_PANE_ROWS] * 2
+    rows = iterm_layout.stack_split(16, [20, 20, 0, 0])
+    assert rows[2:] == [iterm_layout.MIN_PANE_ROWS] * 2 and min(rows) >= 1
 
 
 def test_stack_split_no_preference_shares_evenly():
-    assert iterm_layout.stack_split(61, 0, 3) == [21, 20, 20]
+    assert iterm_layout.stack_split(61, [0, 0, 0]) == [21, 20, 20]
+
+
+def test_stack_split_all_fixed_last_takes_the_rest():
+    assert iterm_layout.stack_split(30, [5, 9]) == [5, 25]
 
 
 def test_stack_split_single_pane_takes_everything():
-    assert iterm_layout.stack_split(42, 6, 1) == [42]
+    assert iterm_layout.stack_split(42, [6]) == [42]
 
 
 # ── keep_frame ────────────────────────────────────────────────────────

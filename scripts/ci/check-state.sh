@@ -15,7 +15,7 @@ export LLM_CONTAINER_NAME=claude-demo-8884 LLM_DOCKER_PROJECT_NAME=demo TOOL=cla
     ITERM_SESSION_ID=w0t1p0:6F99A3A0-F745-4A5C-9E69-664426EDA7C6
 FILE="$TMP/claude-demo-8884.json"
 # A fresh stamp: the status line must not ask claude.ai for limits in a test.
-touch "$TMP/sl.claude-demo-8884.usage"
+touch "$TMP/sl.claude-demo-8884.usage" "$TMP/sl.claude-demo-8884.mcp"
 
 echo '{"prompt":"hi","session_id":"chat-42","transcript_path":"/root/.claude/projects/-root-Projects-demo/chat-42.jsonl"}' \
     | python3 "$TMP/llm-state" busy

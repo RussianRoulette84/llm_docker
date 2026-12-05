@@ -1,3 +1,9 @@
+# v4.1.1 (2026-12-05)
+
+- [NEW] MCP side panel (`-a`, under status): each MCP server of the tab's chat with ✓ / ✗ / needs-login health, how many tools it gives the model, calls, errors and average time in this chat, and the last 5 calls live. Works for cld and ocd.
+- [BUG] cld / ocd tabs got no project color — the color was picked before the project was known..
+- [CHANGE] Memory limit per container raised to 8 GB.
+
 # v4.1.0 (2026-12-04)
 
 ## Companion app (macOS menu bar)

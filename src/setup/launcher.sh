@@ -181,13 +181,13 @@ _project_shard_lookup() {
     return 1
 }
 
-# _iterm_panels TAG LAUNCHER PROJECT_DIR HANDOFF STATUS_CMD VERBOSE_CMD SHARE SHARE_VIEW OWNER_LOG
+# _iterm_panels TAG LAUNCHER PROJECT_DIR HANDOFF STATUS_CMD VERBOSE_CMD SHARE SHARE_VIEW OWNER_LOG MCP_CMD
 # Opens the right-hand panel column off the caller's iTerm tab through the
 # Python API and prints the new panes' ttys. Exit 3 = iTerm refused the
 # connection and nothing was changed; any other failure is logged here.
 _iterm_panels() {
     local _tag="$1" launcher="$2" project_dir="$3" handoff="$4" status_cmd="$5"
-    local verbose_cmd="$6" share="$7" share_view="$8" owner_log="$9"
+    local verbose_cmd="$6" share="$7" share_view="$8" owner_log="$9" mcp_cmd="${10}"
     local _py="$HOME/.llm-docker/iterm-venv/bin/python" api_cmd rows _err _out _rc
     [ -x "$_py" ] || return 3
     if [ "$share" = "share" ]; then
@@ -200,8 +200,8 @@ _iterm_panels() {
     [ -n "$status_cmd" ] && rows="$("$SCRIPT_DIR/cld-status" --rows 2>/dev/null || echo 0)"
     _err="$(mktemp)"
     _out="$("$_py" "$SCRIPT_DIR/builder-api/iterm_layout.py" panels \
-        --session "${ITERM_SESSION_ID#*:}" --cols 62 --status-rows "$rows" \
-        --status-cmd "$status_cmd" --api-cmd "$api_cmd" --verbose-cmd "$verbose_cmd" \
+        --session "${ITERM_SESSION_ID#*:}" --cols 62 --status-rows "$rows" --mcp-rows 6 \
+        --status-cmd "$status_cmd" --mcp-cmd "$mcp_cmd" --api-cmd "$api_cmd" --verbose-cmd "$verbose_cmd" \
         --api-name "builder-api: $(basename "$project_dir")" 2>"$_err")"
     _rc=$?
     [ "$_rc" -eq 0 ] || [ "$_rc" -eq 3 ] || _log "$_tag" WARNING "panels failed to open: $(tail -1 "$_err")"
@@ -290,6 +290,11 @@ _start_api() {
         if [ -x "$SCRIPT_DIR/cld-status" ]; then
             status_cmd="exec $SCRIPT_DIR/cld-status"
         fi
+        # MCP panel: the MCPs of the chat in THIS tab (found by its iTerm session id).
+        local mcp_cmd=""
+        if [ -x "$SCRIPT_DIR/cld-mcp" ] && [ -n "${ITERM_SESSION_ID:-}" ]; then
+            mcp_cmd="exec '$SCRIPT_DIR/cld-mcp' --tab '${ITERM_SESSION_ID#*:}'"
+        fi
         # cld-verbose needs BUILDER_API_P4SS to auth the /ws stream, but
         # (unlike the api pane) it isn't handed the daemon's secrets. Give it
         # its OWN short-lived handoff: source it for the password, delete it,
@@ -331,12 +336,12 @@ _start_api() {
             # Preferred: iTerm's Python API opens, starts and sizes every panel
             # in one go. Only when iTerm refuses that connection, the
             # AppleScript split (unsized, commands typed into shells) runs.
-            if _pane_ttys="$(_iterm_panels "$_tag" "$launcher" "$project_dir" "$handoff" "$status_cmd" "$verbose_cmd" "$_share_arg" "$_share_view" "$_owner_log")"; then
+            if _pane_ttys="$(_iterm_panels "$_tag" "$launcher" "$project_dir" "$handoff" "$status_cmd" "$verbose_cmd" "$_share_arg" "$_share_view" "$_owner_log" "$mcp_cmd")"; then
                 _rc=0
             elif [ $? -eq 3 ]; then
                 _log "$_tag" WARNING "iTerm Python API is off — panels open unsized and slower (Settings → General → Magic → Enable Python API)"
                 local _osa_err; _osa_err="$(mktemp)"
-                _pane_ttys="$(osascript "$SCRIPT_DIR/builder-api/builder_api.applescript" "$launcher" "$project_dir" split "$port" "$handoff" "$status_cmd" "$verbose_cmd" "$_share_arg" "$_share_view" "$_origin_win" "$_owner_log" 2>"$_osa_err")"
+                _pane_ttys="$(osascript "$SCRIPT_DIR/builder-api/builder_api.applescript" "$launcher" "$project_dir" split "$port" "$handoff" "$status_cmd" "$verbose_cmd" "$_share_arg" "$_share_view" "$_origin_win" "$_owner_log" "$mcp_cmd" 2>"$_osa_err")"
                 _rc=$?
                 [ "$_rc" -eq 0 ] || _log "$_tag" WARNING "pane split failed (rc=$_rc): $(head -2 "$_osa_err" | tr '\n' ' ')"
                 /bin/rm -f "$_osa_err"
@@ -438,6 +443,10 @@ spawn_multi_windows() {
 _set_tab_color() {
     [ "${TERM_PROGRAM:-}" = "iTerm.app" ] || return 0
     [ -x "$SCRIPT_DIR/cld-status" ] || return 0
+    if [ -z "$1" ]; then
+        _log SETUP WARNING "tab color skipped: no project name"
+        return 0
+    fi
     local open
     open="$(docker ps -q --filter "label=llm-docker-project=$1" 2>/dev/null | wc -l | tr -d ' ')"
     "$SCRIPT_DIR/cld-status" --tab-color "$1" --window "$(( ${open:-0} + 1 ))" 2>/dev/null || true

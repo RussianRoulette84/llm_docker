@@ -625,7 +625,7 @@ if [ "$START_API_EXPLICIT" = false ]; then
     unset _autostart
 fi
 # Color-code this pane's iTerm tab by project (same hue as cld-status).
-_set_tab_color "$_LLM_PROJECT_TOKEN"
+_set_tab_color "$(_project_token "$(_project_root "$CURRENT_DIR" "$WORKSPACE_DIR")")"
 _maybe_start_api CLD "$CURRENT_DIR"
 
 # Multi-window fan-out (shared, see setup/launcher.sh).

@@ -95,7 +95,7 @@ cld -tt 4         # 2x2 grid
 cld -tt 2         # side-by-side
 
 # Start the host-side builder-api daemon at the same time
-cld -a            # 3-pane split: status / api / verbose console
+cld -a            # side panels: status / MCP / api / verbose console
 
 # Force a smart rebuild (after editing install_devpack.sh, conf flags, etc.)
 cld --build
@@ -321,11 +321,18 @@ with NO `[project.<name>]` block prints one WARNING line and skips the
 daemon spawn (no scary CONFIG ERROR in the panel). Container itself still
 launches normally.
 
-**Panel layout (`cld -a`):** 3-pane split — cld-status (blue title, CPU
-sparkline + slot map), builder-api (purple title, banner + jobs + event
+**Panel layout (`cld -a`):** 4-pane column — cld-status (blue title, CPU
+sparkline + slot map), cld-mcp (purple title: the tab's MCP servers with
+✓ / ✗ / ⚠ health, tool counts, calls / errors / average time, last 5 calls;
+health from `llm-state mcp` every 5 min, calls from the chat file or
+OpenCode's calls log), builder-api (purple title, banner + jobs + event
 tail), cld-verbose (purple title, request/response tunnel, colored: dates,
 log levels, JSON keys/values, build headers). Event tail
-auto-shrinks to fit small panes.
+auto-shrinks to fit small panes. Status keeps itself as tall as its content
+(`builder-api/pane_fit.py`): it keeps room for one more container, grows only when that is full,
+shrinks only after 30 s and never in its first 3 s; MCP has a fixed height and cuts extra lines with
+"… N more"; api and verbose share the rest. A full-screen window is never
+resized.
 
 **Screenshot companion jobs:** the llm-docker shard ships `swift-check`
 (hash-pinned `src/companion/check.sh`: typecheck every Swift file, then build
@@ -416,7 +423,8 @@ llm-docker/
     ├── cld / ocd                          ← HOST launcher scripts (both re-exec through env-gorilla)
     ├── cld.run.sh / ocd.run.sh            ← shared runtime — heavy docker-run logic
     ├── cld-status                         ← blue CPU/slot dashboard for -a panel
-    ├── cld-verbose                        ← pink verbose console for -a panel
+    ├── cld-verbose                        ← purple verbose console for -a panel
+    ├── cld-mcp                            ← MCP servers, health and calls for -a panel
     ├── install.sh                         ← installer driver — sources install.d/*.sh in order
     ├── install.d/                         ← install steps (each numbered)
     │   ├── 00-vault.sh                    ← vault or .env (asked first; re-execs via env-gorilla)
@@ -464,7 +472,9 @@ llm-docker/
     │   ├── http_handler.py / ws.py        ← HTTP + WebSocket handlers
     │   ├── client.py                      ← Python helper for in-container callers
     │   ├── run-local.sh                   ← per-project launcher (passes --project)
-    │   ├── builder_api.applescript        ← iTerm 3-pane split spawner (macOS)
+    │   ├── builder_api.applescript        ← iTerm panel split fallback (Python API off)
+    │   ├── iterm_layout.py / pane_fit.py  ← open + size the panels via iTerm's Python API
+    │   ├── mcp_usage.py                   ← MCP panel data: state, chat file, OpenCode calls log
     │   ├── close_api_panes.applescript
     │   ├── api_config/                    ← starter host-config templates (base + shards)
     │   ├── tests/                         ← pytest unit tests (config/jobs/security)

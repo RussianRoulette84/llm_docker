@@ -39,6 +39,9 @@ from collections import deque
 from pathlib import Path
 from typing import Optional
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "builder-api"))
+from pane_fit import PaneFit  # noqa: E402
+
 
 # ── tunables ──────────────────────────────────────────────────────────
 SAMPLE_INTERVAL_S = 5            # how often to poll docker stats
@@ -84,7 +87,9 @@ def frame(rendered: str) -> str:
     tail, then everything below is cleared — no blank flash between frames."""
     cols = shutil.get_terminal_size((40, 20)).columns
     lines = [clip(ln, cols) for ln in rendered.split("\n")]
-    return HOME + "\033[K\n".join(lines) + "\033[K\033[J"
+    # A line that fills its own background to the edge (the title bar) must
+    # not be cleared again: that would wipe the fill back to black.
+    return HOME + "\n".join(ln if "\033[K" in ln else ln + "\033[K" for ln in lines) + "\033[J"
 
 # Per-project color, deterministic from the name so a project keeps the same
 # color across refreshes. Applied to the name + sparkline only (stats stay
@@ -461,47 +466,11 @@ def render(
 
 
 # ── pane height ───────────────────────────────────────────────────────
-# The launcher opens this pane at the right height already (`--rows`). When
-# the line count changes later (a container starts or stops) the pane is
-# re-fitted via iTerm's Python API: dividers move, the window doesn't.
-# One fit per line count: if iTerm lands a row off, that is accepted, because
-# fitting again on every resize makes the window and pane fight each other.
-# After FIT_MAX_FAILS refused attempts in a row it stops asking.
-ITERM_LAYOUT = Path(__file__).resolve().parent / "builder-api" / "iterm_layout.py"
-ITERM_PY = Path.home() / ".llm-docker" / "iterm-venv" / "bin" / "python"
-FIT_LOG = Path(__file__).resolve().parent.parent / "logs" / "iterm-layout.log"
-FIT_MAX_FAILS = 3
-_fit_proc: Optional[subprocess.Popen] = None
-_fit_fails = 0
-_fit_lines = 0   # line count the last fit was asked for
-
-
-def fit_pane(lines: int) -> None:
-    global _fit_proc, _fit_fails, _fit_lines
-    session = os.environ.get("ITERM_SESSION_ID")
-    if not session or not ITERM_PY.exists() or _fit_fails >= FIT_MAX_FAILS:
-        return
-    if _fit_proc is not None:
-        if _fit_proc.poll() is None:
-            return  # previous fit still running
-        _fit_fails = 0 if _fit_proc.returncode == 0 else _fit_fails + 1
-        _fit_proc = None
-        if _fit_fails >= FIT_MAX_FAILS:
-            with FIT_LOG.open("a") as log:
-                log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} WARNING cld-status: "
-                          f"pane fitting stopped after {FIT_MAX_FAILS} failures\n")
-            return
-    have = shutil.get_terminal_size((40, 20)).lines
-    if have == lines or lines == _fit_lines:
-        return
-    _fit_lines = lines
-    FIT_LOG.parent.mkdir(parents=True, exist_ok=True)
-    with FIT_LOG.open("a") as log:
-        log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} INFO cld-status: fit {have} → {lines} rows\n")
-    _fit_proc = subprocess.Popen(
-        [str(ITERM_PY), str(ITERM_LAYOUT), "fit", "--session", session, "--rows", str(lines)],
-        stdout=subprocess.DEVNULL, stderr=FIT_LOG.open("a"),
-    )
+# The launcher opens this pane at the right height (`--rows`) plus room for
+# one more container, so a starting Claude lands without a resize; later
+# changes re-fit it — see builder-api/pane_fit.py.
+SPARE_ROWS = 2  # one container = two lines
+_pane = PaneFit("cld-status", spare=SPARE_ROWS)
 
 
 # ── main loop ─────────────────────────────────────────────────────────
@@ -529,7 +498,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 2
 
     if args.rows:
-        print(render(list_cld_containers(), {}, {}, 0, 0).rstrip("\n").count("\n") + 1)
+        print(render(list_cld_containers(), {}, {}, 0, 0).rstrip("\n").count("\n") + 1 + SPARE_ROWS)
         return 0
 
     # Per-container history: cpu samples + previous net counters (for rates).
@@ -553,7 +522,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         rendered = render(containers, stats, cpu_history, chrm, play).rstrip("\n")
         sys.stdout.write(frame(rendered))
         sys.stdout.flush()
-        fit_pane(rendered.count("\n") + 1)
+        _pane.fit(rendered.count("\n") + 1)
 
     # Clear screen + scrollback once on start, and hide the cursor (nothing
     # is typed in this pane). Frames then repaint in place.

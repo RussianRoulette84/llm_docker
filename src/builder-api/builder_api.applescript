@@ -181,6 +181,12 @@ on run argv
     if (count of argv) >= 11 then
         set ownerLogPath to item 11 of argv
     end if
+    -- Optional 12th arg: shell command for the MCP pane, split BELOW the
+    -- status pane. Empty = skip. Split mode only.
+    set mcpCmd to ""
+    if (count of argv) >= 12 then
+        set mcpCmd to item 12 of argv
+    end if
 
     -- Build the shell command that needs to run in the new pane.
     -- We invoke via `bash` so run-local.sh doesn't need the execute bit
@@ -283,6 +289,19 @@ on run argv
                         my typeCmd(rightPane, statusCmd)
                     end tell
 
+                    -- MCP pane under the status pane; the api pane then
+                    -- splits off this one.
+                    set mcpPane to rightPane
+                    if mcpCmd is not "" then
+                        tell rightPane
+                            set mcpPane to (split horizontally with profile "llm-docker panel")
+                        end tell
+                        tell mcpPane
+                            set name to "mcp"
+                            my typeCmd(mcpPane, mcpCmd)
+                        end tell
+                    end if
+
                     -- BOTTOM-RIGHT: builder-api pane. Split rightPane
                     -- horizontally; new pane appears below. Write text
                     -- to it IMMEDIATELY before touching anything else.
@@ -290,11 +309,11 @@ on run argv
                     -- view command instead (same pane, daemon stays put);
                     -- without a view command there is no api pane and
                     -- verbose stacks under the status pane.
-                    set bottomPane to rightPane
+                    set bottomPane to mcpPane
                     set apiCmd to cmd
                     if shareDaemon and shareViewCmd is not "" then set apiCmd to shareViewCmd
                     if apiCmd is not "" then
-                        tell rightPane
+                        tell mcpPane
                             set bottomPane to (split horizontally with profile "llm-docker panel")
                         end tell
                         tell bottomPane
@@ -346,6 +365,11 @@ on run argv
                 if verboseCmd is not "" then
                     try
                         set end of paneTtys to (tty of verbosePane)
+                    end try
+                end if
+                if statusCmd is not "" and mcpCmd is not "" then
+                    try
+                        set end of paneTtys to (tty of mcpPane)
                     end try
                 end if
             end tell

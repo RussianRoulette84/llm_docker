@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""
+cld-mcp — the MCP side panel (cld -a / ocd -a), under the status panel.
+
+Shows the MCP servers of the chat in ONE iTerm tab: health (✓ connected,
+✗ failed, ⚠ needs login), tools each one gives the model, calls in this chat
+(errors, average time, last used) and the last few calls as they happen.
+Data: see builder-api/mcp_usage.py. The pane has a fixed height set when it
+opens; it never resizes itself, extra lines are cut with "… N more".
+
+Usage:
+    cld-mcp --tab <iTerm session uuid of the chat's tab>
+    NO_COLOR=1 cld-mcp --tab …   — no colors
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "builder-api"))
+from banner import title_bar  # noqa: E402
+from mcp_usage import STATE_DIR, TranscriptReader, Usage, find_session, host_path, norm, read_calls_log  # noqa: E402
+from palette import C5, C6, C7, DIM, GREEN, GREY, ORANGE, RED, RST, YELLOW  # noqa: E402
+from term import CLEAR_ALL, OUT_LOCK, _term_cols, _term_size, clip  # noqa: E402
+
+REFRESH_S = 2.0
+NO_COLOR = bool(os.environ.get("NO_COLOR"))
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+HOME = "\033[H"
+STATUS = {"ok": (GREEN, "✓"), "failed": (RED, "✗"), "auth": (YELLOW, "⚠"), "off": (GREY, "–")}
+KIND = {"account": "account", "plugin": "plugin", "local": "local"}
+
+
+def ago(ts: float) -> str:
+    s = max(0, int(time.time() - ts))
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    return f"{s // 3600}h"
+
+
+def server_rows(state: dict, usage: Usage) -> list[str]:
+    """One line per server: the health list first, then servers only seen in the chat."""
+    listed = state.get("mcp") or []
+    seen: set[str] = set()
+    rows: list[tuple[str, str, str, str]] = []   # (key, name, kind, status)
+    for m in listed:
+        key = norm(m.get("name", ""))
+        seen.add(key)
+        rows.append((key, m.get("name", "?"), m.get("kind", "local"), m.get("status", "failed")))
+    for key, s in usage.servers.items():
+        if key not in seen and (s.tools or s.calls):
+            rows.append((key, s.name, "", "ok"))
+    notes = {norm(m.get("name", "")): m.get("note", "") for m in listed}
+    out = []
+    for key, name, kind, status in rows:
+        color, mark = STATUS.get(status, STATUS["failed"])
+        s = usage.servers.get(key)
+        line = f"{color}{mark}{RST} {C5}{name[:16]:<16}{RST} {GREY}{KIND.get(kind, ''):<7}{RST}"
+        if status in ("failed", "auth"):
+            note = notes.get(key) or ("needs login — run /mcp" if status == "auth" else "failed to connect")
+            out.append(f"{line} {color}{note}{RST}")
+            continue
+        # OpenCode doesn't say which tools it gives the model: no count there.
+        unknown = not usage.tools_known and state.get("tool") != "opencode"
+        tools = f"{len(s.tools)} tools" if s and s.tools else ("? tools" if unknown else "")
+        line += f" {DIM}{GREY}{tools:<9}{RST}"
+        if s and s.calls:
+            err = f" {RED}{s.errors} err{RST}" if s.errors else ""
+            avg = f" {C6}{s.avg_s:.1f}s{RST}" if s.avg_s is not None else ""
+            line += f" {ORANGE}{s.calls}{RST} calls{err}{avg} {GREY}{ago(s.last)}{RST}"
+        else:
+            line += f" {GREY}no calls{RST}"
+        out.append(line)
+    return out
+
+
+def feed_rows(usage: Usage) -> list[str]:
+    if not usage.feed:
+        return []
+    out = [f"{C7}── last calls ──{RST}"]
+    for c in reversed(usage.feed):
+        hms = time.strftime("%H:%M", time.localtime(c.ts))
+        took = f"{c.ms / 1000:.1f}s" if c.ms is not None else ""
+        mark = {True: f"{GREEN}✓{RST}", False: f"{RED}✗{RST}", None: ""}[c.ok]
+        out.append(f"{GREY}{hms}{RST} {C5}{c.server}{RST}.{c.tool} {C6}{took}{RST} {mark}")
+    return out
+
+
+def render(state: dict | None, usage: Usage) -> str:
+    if state is None:
+        return title_bar("MCP", "177") + f"{GREY}waiting for the chat…{RST}"
+    tool = "opencode" if state.get("tool") == "opencode" else "claude"
+    head = title_bar(f"MCP · {state.get('project', '?')} · {tool}", "177")
+    rows = server_rows(state, usage)
+    if not rows:
+        checked = state.get("mcp_checked")
+        rows = [f"{GREY}{'no MCP servers' if checked else 'checking MCP servers…'}{RST}"]
+    return head + "\n".join(rows + feed_rows(usage))
+
+
+class Panel:
+    def __init__(self, tab: str) -> None:
+        self.tab = tab
+        self.reader: TranscriptReader | None = None
+        self.last = ""
+
+    def usage_for(self, state: dict | None) -> Usage:
+        if state is None:
+            return Usage()
+        if state.get("tool") == "opencode":
+            log = STATE_DIR / f"{state.get('container', '')}.mcp-calls.jsonl"
+            return read_calls_log(log, state.get("started", 0))
+        transcript = state.get("transcript")
+        if not transcript:
+            return Usage()
+        path = host_path(transcript)
+        if self.reader is None or self.reader.path != path:
+            self.reader = TranscriptReader(path)
+        return self.reader.poll()
+
+    def draw(self, force: bool = False) -> None:
+        state = find_session(self.tab)
+        text = render(state, self.usage_for(state))
+        if text == self.last and not force:
+            return
+        self.last = text
+        cols = _term_cols()
+        lines = [clip(ln, cols) for ln in text.rstrip("\n").split("\n")]
+        size = _term_size()
+        if size is not None and len(lines) > size.lines:
+            cut = len(lines) - size.lines + 1
+            lines = lines[: size.lines - 1] + [f"{GREY}… {cut} more{RST}"]
+        # The title bar fills its own background to the edge: no second clear.
+        frame = HOME + "\n".join(ln if "\033[K" in ln else ln + "\033[K" for ln in lines) + "\033[J"
+        with OUT_LOCK:
+            sys.stdout.write(_ANSI.sub("", frame) if NO_COLOR else frame)
+            sys.stdout.flush()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="MCP side panel for one cld/ocd tab.")
+    ap.add_argument("--tab", required=True, help="iTerm session id of the chat's tab")
+    args = ap.parse_args()
+    panel = Panel(args.tab.split(":")[-1])
+
+    def _exit(_s, _f) -> None:
+        sys.stdout.write("\033[?25h\n")
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, _exit)
+    signal.signal(signal.SIGTERM, _exit)
+    resized = threading.Event()
+    signal.signal(signal.SIGWINCH, lambda _s, _f: resized.set())
+    sys.stdout.write(CLEAR_ALL + "\033[?25l")
+    while True:
+        panel.draw()
+        if resized.wait(REFRESH_S):
+            time.sleep(0.12)
+            resized.clear()
+            sys.stdout.write(CLEAR_ALL)
+            panel.draw(force=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

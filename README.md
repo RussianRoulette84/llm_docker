@@ -1,6 +1,6 @@
 # 🐳 llm-docker
 
-![Version](https://img.shields.io/badge/Version-v4.1.0-blue?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-v4.1.1-blue?style=for-the-badge)
 ![OpenCode](https://img.shields.io/badge/OpenCode-Supported-00A86B?style=for-the-badge&logo=openai&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude_Code-Supported-D1913C?style=for-the-badge&logo=anthropic&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Isolated-2496ED?style=for-the-badge&logo=docker&logoColor=white)
@@ -175,7 +175,7 @@ cld ./my-project 4 -c --slot 1 --delay 0.3 -a -- --permission-mode plan
 | `--slot <N>` | Auto-save/restore a tagged session for slot N. `-c --slot N` resumes that slot's last. |
 | `-c <N>` / `<N> -c` | N windows, each restoring its own slot (`--slot 1..N` auto-assigned per window). |
 | `--delay <sec>` | Seconds between opening windows. Default: `0.5`. |
-| `-a` / `--api [bool]` | Spawn `builder-api` in a separate terminal. `-a` alone = on; `-a false` = off. Default: off. |
+| `-a` / `--api [bool]` | Open the side panels next to your tab: status, MCP (your MCP servers, their health, tools and calls in this chat), `builder-api` and the verbose console. `-a` alone = on; `-a false` = off. Default: off. |
 | `-t` / `--tmux` | Wrap the tool in a tmux session inside the container (detach with Ctrl+b d). If your host is already inside tmux, you'll be prompted how to handle nesting. |
 | `-tt` / `--tmux-team [N]` | Multi-pane layout inside one container. Lead pane runs your default model; last pane auto-runs Claude on Haiku (cheap/fast). Default (no N): 1 main + 3 stacked (4 panes). `N=2` side-by-side. `N=3` 1 main + 2 stacked. `N=4` 2x2 grid. |
 | `-tr` / `--tmux-recon` | Launch the [gavraz/recon](https://github.com/gavraz/recon) dashboard — tmux-native multi-session manager for Claude Code. Opt-in via `INSTALL_TMUX_RECON` (installer step 8) or triggered on first use (rebuilds image). |

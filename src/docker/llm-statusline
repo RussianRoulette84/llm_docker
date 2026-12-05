@@ -61,6 +61,14 @@ if [ -n "$sess" ] && [ -z "$(find "$stamp" -mmin -5 2>/dev/null)" ]; then
     /usr/local/bin/llm-state usage </dev/null >/dev/null 2>&1 &
 fi
 
+# MCP servers + health for the side panel's MCP pane: `claude mcp list`
+# starts every server to check it, so at most every 5 minutes, in the background.
+mstamp="/tmp/llm-statusline.${LLM_CONTAINER_NAME:-x}.mcp"
+if [ -z "$(find "$mstamp" -mmin -5 2>/dev/null)" ]; then
+    touch "$mstamp"
+    /usr/local/bin/llm-state mcp </dev/null >/dev/null 2>&1 &
+fi
+
 line="${PURPLE}◆${OFF} ${BOLD}${PURPLE}${model}${OFF}"
 # Effort is missing on models that don't have the setting.
 [ -n "$effort" ] && line="$line ${GREY}(${effort})${OFF}"
