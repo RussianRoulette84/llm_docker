@@ -43,7 +43,7 @@ Check out my other **Docker/AI/Sec** related stuff:
 * [S3C Gorilla](https://github.com/yaro-slav-it/s3c-gorilla) - SSH & ENV injecting into memory using KeePassXC/ TouchID / Secure Enclosure Chip
 * [LLM Snitch](https://github.com/yaro-slav-it/llm-snitch) - Ai Firewall - report (soon block) what your local AI/LLM does — filesystem, keychain, processes, network
 * [Clawfather](https://github.com/yaro-slav-it/clawfather) - ClawFather setup wizard is a better, more secure way to install OpenClaw with Docker.
-* 
+
 ---
 
 ## Why LLM Docker
