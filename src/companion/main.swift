@@ -3,6 +3,7 @@
 //     /root/.llm-docker/dropbox): screenshots, clipboard images, dropped
 //     files, recordings — Menu.swift, Capture/Clipboard/DropTarget/Recorder
 //   • alerts from ~/.llm-docker/alerts when you're not looking at that tab
+//   • messages between projects, each one allowed by you — Messages.swift
 //   • live sessions, usage, Docker health, never sleep,
 //     quick launch, Turn off llm-docker, and the Settings window
 // This file only starts the app and wires the parts together.
@@ -50,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         inbox = Inbox { AlertStore.shared.receive($0) }
         inbox?.start()
+        Messages.shared.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

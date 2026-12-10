@@ -19,6 +19,7 @@ struct AlertItem: Identifiable, Codable {
         ("docker_down", "Docker is down"),
         ("mem_high", "Session memory high"), ("docker_mem_high", "Docker memory high"),
         ("disk_high", "Docker disk almost full"),
+        ("message", "Message passed between projects"),
     ]
     /// The app's own notes (dropbox saves, progress): no sound, no history.
     static let noteKinds: Set<String> = ["dropbox", "shutdown"]

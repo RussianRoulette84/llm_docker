@@ -7,6 +7,10 @@ _SS_SKILL_DST="$HOME/.llm-docker/claude/.claude/skills/ss"
 mkdir -p "$_SS_SKILL_DST"
 cp -f "$SCRIPT_DIR/skills/ss/SKILL.md" "$_SS_SKILL_DST/SKILL.md"
 success "/ss skill → ${_SS_SKILL_DST/#$HOME/~}"
+_MSG_SKILL_DST="$HOME/.llm-docker/claude/.claude/skills/msg"
+mkdir -p "$_MSG_SKILL_DST"
+cp -f "$SCRIPT_DIR/skills/msg/SKILL.md" "$_MSG_SKILL_DST/SKILL.md"
+success "/msg skill → ${_MSG_SKILL_DST/#$HOME/~}"
 
 # Company (organizationName) of the certificate with SHA-1 $1, read from the
 # PEM dump in $2 (`security find-certificate -a -Z -p`). Empty for self-signed.

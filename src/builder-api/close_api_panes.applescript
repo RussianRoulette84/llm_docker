@@ -60,7 +60,7 @@ on run argv
     set apiTty to ""
     if portStr is not "" then
         try
-            set apiTty to do shell script "pid=$(lsof -ti :" & portStr & " 2>/dev/null | head -1); [ -z \"$pid\" ] && exit 1; t=$(ps -o tty= -p $pid 2>/dev/null | tr -d ' '); [ -z \"$t\" ] && exit 1; echo /dev/$t"
+            set apiTty to do shell script "pid=$(lsof -ti tcp:" & portStr & " -sTCP:LISTEN 2>/dev/null | head -1); [ -z \"$pid\" ] && exit 1; t=$(ps -o tty= -p $pid 2>/dev/null | tr -d ' '); [ -z \"$t\" ] && exit 1; echo /dev/$t"
         end try
     end if
     set logTxt to logTxt & "apiTty=[" & apiTty & "]" & linefeed
@@ -153,7 +153,7 @@ on run argv
     -- 4) Kill the panes' processes + the daemon (outside the tell) so the
     --    sessions can close without a confirmation prompt.
     try
-        if portStr is not "" then do shell script "lsof -ti :" & portStr & " 2>/dev/null | xargs kill 2>/dev/null || true"
+        if portStr is not "" then do shell script "lsof -ti tcp:" & portStr & " -sTCP:LISTEN 2>/dev/null | xargs kill 2>/dev/null || true"
     end try
     repeat with tt in victimTtys
         try

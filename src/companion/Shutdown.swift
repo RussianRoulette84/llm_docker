@@ -1,10 +1,13 @@
 // Shutdown — "Turn off llm-docker…", the bedtime button:
-//   1. every cld/ocd container gets a normal `docker stop` (20 s grace), so the
-//      container saves its slot session and OpenCode's last database sync
+//   1. every cld/ocd container gets a normal `docker stop` (20 s grace), one
+//      after another, so each saves its slot session and OpenCode's last
+//      database sync without racing the others
 //   2. each tab's launcher then saves its chat id, stops its Builder API and
 //      marks its state file "ended" — we wait for that (40 s at most)
 //   3. those iTerm tabs are closed (side panels included)
 // Before step 1 the windows and tabs are saved for "Restore all sessions".
+// "Restart llm-docker…" runs steps 1–2 only: the tabs stay open and cld/ocd
+// starts again in each, one at a time, same chat.
 // Docker Desktop is left alone: quitting it can leave its engine half shut
 // down, and then nothing starts until it is restarted by hand.
 // Progress shows on one alert card. The launchers are never killed directly:
@@ -16,6 +19,8 @@ final class Shutdown {
     static let shared = Shutdown()
     private(set) var running = false
     static let waitLimit: TimeInterval = 40
+    /// Restart: pause between the last stop and the first start.
+    static let settle: TimeInterval = 2
 
     func confirmAndRun() {
         guard !running else { return }
@@ -30,6 +35,29 @@ final class Shutdown {
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn, !sessions.isEmpty else { return }
         run(sessions)
+    }
+
+    /// "Restart llm-docker…": every cld/ocd stops one at a time and starts again
+    /// one at a time in its own tab, same chat. For when a change needs every
+    /// session started fresh.
+    func confirmAndRestart() {
+        guard !running, !Restore.running else { return }
+        let sessions = Sessions.shared.sessions
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Restart llm-docker?"
+        alert.informativeText = sessions.isEmpty
+            ? "No sessions are running — nothing to restart."
+            : "Saves every chat, stops \(sessions.count) session\(sessions.count == 1 ? "" : "s") one at a time, then starts them again one at a time in the same tabs and chats."
+        alert.addButton(withTitle: "Restart")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn, !sessions.isEmpty else { return }
+        let again = Restore.inPlace(sessions)
+        run(sessions, restarting: true) {
+            // The launchers' own exit closes their side panels; let that finish
+            // before the same tabs get their next command.
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.settle) { Restore.relaunch(again) }
+        }
     }
 
     func confirmAndStop(_ session: Session) {
@@ -65,26 +93,34 @@ final class Shutdown {
                                          message: message, body: "", session: "", date: Date()))
     }
 
-    private func run(_ sessions: [Session]) {
+    private func run(_ sessions: [Session], restarting: Bool = false, then: (() -> Void)? = nil) {
         running = true
-        Restore.save(sessions)
+        if !restarting { Restore.save(sessions) }
         let names = sessions.map(\.container)
         let tabs = sessions.map(\.itermSession).filter { !$0.isEmpty }
-        progress("Turning off llm-docker", "Stopping \(names.count) session\(names.count == 1 ? "" : "s")…")
+        let what = restarting ? "Restarting llm-docker" : "Turning off llm-docker"
+        progress(what, "Stopping \(names.count) session\(names.count == 1 ? "" : "s") one at a time…")
         DispatchQueue.global(qos: .userInitiated).async {
-            let stop = DockerCLI.run(["stop", "-t", "20"] + names, timeout: 60)
-            if !stop.ok { Log.warning("shutdown", "docker stop finished with status \(stop.status)") }
+            // One at a time: stopped together, every Claude saves the shared
+            // settings file in the same instant and can leave it cut off.
+            for name in names {
+                let stop = DockerCLI.run(["stop", "-t", "20", name], timeout: 60)
+                if !stop.ok { Log.warning("shutdown", "docker stop \(name) finished with status \(stop.status)") }
+            }
             let cutShort = Self.waitForLaunchers(names)
-            DispatchQueue.main.sync {
-                self.progress("Turning off llm-docker", "Closing \(tabs.count) tab\(tabs.count == 1 ? "" : "s")…")
-                for tab in tabs { ITerm.closeTab(tab) }
+            if !restarting {
+                DispatchQueue.main.sync {
+                    self.progress(what, "Closing \(tabs.count) tab\(tabs.count == 1 ? "" : "s")…")
+                    for tab in tabs { ITerm.closeTab(tab) }
+                }
             }
             DispatchQueue.main.sync {
-                var lines = ["\(names.count) session\(names.count == 1 ? "" : "s") saved and stopped, tabs closed."]
+                var lines = ["\(names.count) session\(names.count == 1 ? "" : "s") saved and stopped\(restarting ? "" : ", tabs closed")."]
                 if !cutShort.isEmpty { lines.append("⚠️ Still saving after \(Int(Self.waitLimit))s: \(cutShort.joined(separator: ", ")).") }
-                self.progress("llm-docker is off", lines.joined(separator: " "))
+                self.progress(restarting ? "All stopped — starting again" : "llm-docker is off", lines.joined(separator: " "))
                 self.running = false
                 Sessions.shared.refresh()
+                then?()
             }
         }
     }

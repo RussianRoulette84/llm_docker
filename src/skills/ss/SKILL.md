@@ -1,6 +1,6 @@
 ---
 name: ss
-description: Open Yaro's latest screenshot, clipboard image, dropped file or screen recording from the llm-docker companion app's dropbox folder. Use on "/ss", "/ss 3", "see last screenshot", "look at my screenshot", "check the screenshot", "clipboard image", "file I dropped", "last dropped file", "see the recording".
+description: Open Yaro's latest screenshot, clipboard image, dropped file or screen recording from the llm-docker companion app's dropbox folder. Use on "/ss", "/ss 3", "see last screenshot", "look at my screenshot", "check the screenshot", "clipboard image", "file I dropped", "last dropped file", "see the recording", "screenshot the simulator", "how does the app look in the simulator".
 ---
 
 # /ss — see the latest things in the dropbox
@@ -13,13 +13,15 @@ Everything the macOS companion app catches lands in `/root/.llm-docker/dropbox/`
 | Window screenshot | `win_YYYY-MM-DD_HH-MM-SS.png` |
 | Whole screen (one per display) | `full_YYYY-MM-DD_HH-MM-SS_1.png` |
 | Clipboard image | `clip_YYYY-MM-DD_HH-MM-SS.png` |
+| iOS Simulator (Builder API job `sim-shot`) | `sim_YYYY-MM-DD_HH-MM-SS_<device>.png` |
 | File dropped on the menu icon | `drop_YYYY-MM-DD_HH-MM-SS_<original name>` |
 | Screen recording | `rec_YYYY-MM-DD_HH-MM-SS/` with the `.mov` and `frames/001.png …` |
 
 ## Steps
 
 1. Pick what Yaro means:
-   - "last screenshot" / "my screenshot" / "clipboard image" → the newest of `ss_*`, `win_*`, `full_*`, `clip_*`.
+   - "last screenshot" / "my screenshot" / "clipboard image" → the newest of `ss_*`, `win_*`, `full_*`, `clip_*`, `sim_*`.
+   - "the simulator" / "screenshot the simulator" / "how does the app look" → take a fresh one yourself: `POST /job/sim-shot` on your Builder API, wait for it (`GET /build_status?id=…&wait=30`), Read the path it prints. `POST /job/sim-list` tells whether a simulator is running at all.
    - "file I dropped" / "last dropped file" → the newest `drop_*`.
    - "the recording" → the newest `rec_*/` folder.
    - plain `/ss N` (default 1) → the newest N entries of any kind.

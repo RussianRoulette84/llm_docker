@@ -52,6 +52,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case shortcuts = "Shortcuts"
     case tabColors = "Tab colors"
     case alerts = "Alerts"
+    case messages = "Messages"
     case conf = "llm-docker.conf"
 
     var id: String { rawValue }
@@ -134,6 +135,7 @@ struct SettingsRoot: View {
         case .shortcuts: ShortcutSettings()
         case .tabColors: TabColorSettings()
         case .alerts: AlertSettings()
+        case .messages: MessageSettings()
         case .conf: ConfSettings()
         }
     }

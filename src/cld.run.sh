@@ -61,9 +61,11 @@ run_claude_container() {
     # app (llm-alert). A sent prompt marks the session busy and Stop / a
     # permission prompt marks it idle (llm-state, for "never sleep"). The
     # status line also feeds the companion its context % and usage limits.
+    # llm-msg-hook (start + every prompt) tells Claude to start its message
+    # mailbox wait (llm-msg-wait) whenever nothing is watching it.
     # Added on top of the user's own settings, which stay untouched.
     if [ "$TMUX_RECON" != true ] && [ "$TMUX_CODEMAN" != true ]; then
-        CLAUDE_FLAGS+=(--settings "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-docker-session-hook $_TS_SID_FILE_DOCKER\"}]}],\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-state busy\"}]}],\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-alert finished\"},{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-state idle\"}]}],\"Notification\":[{\"matcher\":\"permission_prompt\",\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-alert needs_you\"},{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-state idle\"}]}],\"PreToolUse\":[{\"matcher\":\"AskUserQuestion|ExitPlanMode\",\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-alert needs_you\"}]}]},\"statusLine\":{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-statusline\"}}")
+        CLAUDE_FLAGS+=(--settings "{\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-docker-session-hook $_TS_SID_FILE_DOCKER\"},{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-state chat\"},{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-msg-hook\"}]}],\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-state busy\"},{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-msg-hook\"}]}],\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-alert finished\"},{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-state idle\"}]}],\"Notification\":[{\"matcher\":\"permission_prompt\",\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-alert needs_you\"},{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-state idle\"}]}],\"PreToolUse\":[{\"matcher\":\"AskUserQuestion|ExitPlanMode\",\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-alert needs_you\"}]}]},\"statusLine\":{\"type\":\"command\",\"command\":\"/usr/local/bin/llm-statusline\"}}")
     fi
 
     # Deletion-safe mounts + stable identity (see setup.sh). Mounts the
@@ -256,6 +258,16 @@ run_claude_container() {
     # that would BREAK the container if a Mac value leaked in (PATH points
     # at ~/... on the host, HOME points at a path that doesn't exist in the container, loader
     # hijack via LD_/DYLD_, etc.) plus the env-gorilla re-exec guard.
+    # This project's message key (builder-api/messages.py): lets its Claude
+    # message other projects as itself, and only as itself.
+    LLM_MSG_KEY="$(python3 "$SCRIPT_DIR/builder-api/messages.py" key "$(basename "$WORKDIR")")" \
+        || _log CLD WARNING "no message key for $(basename "$WORKDIR") — /msg won't work"
+    export LLM_MSG_KEY
+    # This project's own Builder API port — never llm-docker.conf's default,
+    # which is another project's daemon when this one has its own port.
+    _proj="$(basename "$WORKDIR")"
+    BUILDER_API_PORT="$(_project_api_port "${_proj#.}")"
+    export BUILDER_API_PORT
     EXTRA_ENV=""
     _ENV_BLOCK='^(PATH|HOME|TMPDIR|PWD|OLDPWD|SHELL|USER|LOGNAME|HOSTNAME|SHLVL|LD_.+|DYLD_.+|LLM_DOCKER_ENV_GORILLA)$'
     while IFS='=' read -r _ename _; do
@@ -286,6 +298,8 @@ run_claude_container() {
         -v ~/.llm-docker/state:/root/.llm-docker/state \
         -v "$SCRIPT_DIR/docker/llm-alert:/usr/local/bin/llm-alert:ro" \
         -v "$SCRIPT_DIR/docker/llm-state:/usr/local/bin/llm-state:ro" \
+        -v "$SCRIPT_DIR/docker/llm-msg-wait:/usr/local/bin/llm-msg-wait:ro" \
+        -v "$SCRIPT_DIR/docker/llm-msg-hook:/usr/local/bin/llm-msg-hook:ro" \
         -v "$SCRIPT_DIR/docker/llm-statusline:/usr/local/bin/llm-statusline:ro" \
         -v "$SCRIPT_DIR/docker/docker-entrypoint.sh:/usr/local/bin/docker-entrypoint.sh:ro" \
         -v "$SCRIPT_DIR/docker/entrypoint-lib.sh:/usr/local/bin/entrypoint-lib.sh:ro" \

@@ -8,7 +8,7 @@
 --     mode    = "split"       (vertical split of current iTerm window)
 --             | "new-window"  (default — open a new positioned iTerm window)
 --     port    = TCP port the daemon listens on. Used by the reuse path to
---               kill only THIS project's daemon (`lsof -ti :PORT`), not all
+--               kill only THIS project's daemon (`lsof -ti tcp:PORT -sTCP:LISTEN`), not all
 --               builder-api processes on the host.
 --     handoff = optional path to a short-lived shell file written by the
 --               calling cld/ocd; sourced + deleted before run-local.sh runs
@@ -78,7 +78,7 @@ on findSessionByPort(portStr)
     if portStr is "" then return missing value
     set ttyPath to ""
     try
-        set ttyPath to do shell script "pid=$(lsof -ti :" & portStr & " 2>/dev/null | head -1); [ -z \"$pid\" ] && exit 1; t=$(ps -o tty= -p $pid 2>/dev/null | tr -d ' '); [ -z \"$t\" ] && exit 1; echo /dev/$t"
+        set ttyPath to do shell script "pid=$(lsof -ti tcp:" & portStr & " -sTCP:LISTEN 2>/dev/null | head -1); [ -z \"$pid\" ] && exit 1; t=$(ps -o tty= -p $pid 2>/dev/null | tr -d ' '); [ -z \"$t\" ] && exit 1; echo /dev/$t"
     on error
         return missing value
     end try
@@ -209,7 +209,7 @@ on run argv
     if portStr is "" then
         set reuseCmd to "clear; " & cmd
     else
-        set reuseCmd to "lsof -ti :" & portStr & " 2>/dev/null | xargs -r kill 2>/dev/null; sleep 0.4; clear; " & cmd
+        set reuseCmd to "lsof -ti tcp:" & portStr & " -sTCP:LISTEN 2>/dev/null | xargs -r kill 2>/dev/null; sleep 0.4; clear; " & cmd
     end if
 
     -- Width in COLUMNS of the separate panel window (new-window mode
@@ -246,7 +246,7 @@ on run argv
         -- below can bind cleanly.
         if portStr is not "" then
             try
-                do shell script "lsof -ti :" & portStr & " 2>/dev/null | xargs kill 2>/dev/null; sleep 0.4"
+                do shell script "lsof -ti tcp:" & portStr & " -sTCP:LISTEN 2>/dev/null | xargs kill 2>/dev/null; sleep 0.4"
             end try
         end if
     end if

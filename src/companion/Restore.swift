@@ -1,8 +1,8 @@
 // Restore — "Restore all sessions": Turn off saves where every cld/ocd tab
 // was (its window's position and size, the tab order, the chat, whether it
 // had side panels) into ~/.llm-docker/state/restore.json; the menu item then
-// opens the same windows with the same tabs and chats. Plain shell tabs are
-// not saved. The file goes to the Trash once everything has been reopened.
+// opens the same windows with the same tabs and chats, one tab at a time
+// (each Claude is up before the next starts). Plain shell tabs are not saved. The file goes to the Trash once everything has been reopened.
 // cld/ocd start Docker Desktop themselves when it's down.
 import AppKit
 
@@ -28,7 +28,7 @@ struct RestoreSnapshot: Codable {
 
 enum Restore {
     static let file = Sessions.stateDir.appendingPathComponent("restore.json")
-    /// Seconds between two tabs, so Docker's start lock and the vault unlock don't race.
+    /// Extra seconds between two tabs, so Docker's start lock and the vault unlock don't race.
     static let spacing = 1.5
     private static let home = FileManager.default.homeDirectoryForCurrentUser
     private(set) static var running = false
@@ -100,6 +100,9 @@ enum Restore {
 
     // MARK: restore
 
+    /// Opens the saved tabs ONE AT A TIME: each cld waits until its Claude is
+    /// up (its first status line started a new state file) before the next starts, so
+    /// two Claudes never write the shared settings file in the same moment.
     static func run() {
         guard !running, let snapshot = saved() else { return }
         running = true
@@ -109,23 +112,112 @@ enum Restore {
             for (i, tab) in window.tabs.enumerated() { steps.append((w, i == 0, bounds, tab)) }
         }
         let total = steps.count
-        notify("Restoring \(total) session\(total == 1 ? "" : "s")…", "Opening \(snapshot.windows.count) window\(snapshot.windows.count == 1 ? "" : "s").")
+        notify("Restoring \(total) session\(total == 1 ? "" : "s")…",
+               "Opening them one at a time across \(snapshot.windows.count) window\(snapshot.windows.count == 1 ? "" : "s").")
         var windowIds: [Int: Int] = [:]
         var failed: [String] = []
-        for (n, step) in steps.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(n) * spacing) {
-                let command = Self.command(step.tab)
-                var ok = false
-                if step.first {
-                    windowIds[step.window] = ITerm.newWindow(bounds: step.bounds, dir: step.tab.dir, command: command)
-                    ok = windowIds[step.window] != nil
-                } else if let id = windowIds[step.window] {
-                    ok = ITerm.newTab(window: id, dir: step.tab.dir, command: command)
-                }
-                if !ok { failed.append("\(step.tab.project) (\(step.tab.tool))") }
-                guard n == total - 1 else { return }
+        func open(_ n: Int) {
+            guard n < total else {
                 finish(total: total, failed: failed)
+                return
             }
+            let step = steps[n]
+            let started = Date()
+            let command = Self.command(step.tab)
+            var ok = false
+            if step.first {
+                windowIds[step.window] = ITerm.newWindow(bounds: step.bounds, dir: step.tab.dir, command: command)
+                ok = windowIds[step.window] != nil
+            } else if let id = windowIds[step.window] {
+                ok = ITerm.newTab(window: id, dir: step.tab.dir, command: command)
+            }
+            guard ok else {
+                failed.append("\(step.tab.project) (\(step.tab.tool))")
+                DispatchQueue.main.asyncAfter(deadline: .now() + spacing) { open(n + 1) }
+                return
+            }
+            // OpenCode doesn't share Claude's settings file: the fixed gap is enough.
+            let wait = step.tab.tool == "cld" ? readyWait : 0
+            whenUp(step.tab.project, since: started, within: wait) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + spacing) { open(n + 1) }
+            }
+        }
+        open(0)
+    }
+
+    // MARK: restart in place
+
+    /// What "Restart llm-docker" brings back: each session's own pane and how
+    /// to start it again there. Taken before anything stops.
+    static func inPlace(_ sessions: [Session]) -> [(pane: String, tab: RestoreTab)] {
+        let withPanels = Set(ITerm.layout().flatMap(\.tabs).filter { $0.count > 1 }.flatMap { $0 })
+        return sessions.compactMap { s in
+            guard !s.itermSession.isEmpty else {
+                Log.warning("restore", "\(s.container): its iTerm tab is unknown — not restarted")
+                return nil
+            }
+            return tab(s, panels: withPanels.contains(s.itermSession)).map { (s.itermSession, $0) }
+        }
+    }
+
+    /// Gap between two restarted tabs: enough that two Claudes don't write the
+    /// shared settings file in the same moment, without waiting for each one.
+    static let relaunchGap: TimeInterval = 2
+
+    /// Starts cld/ocd again in the same tabs, one every `relaunchGap` seconds.
+    static func relaunch(_ items: [(pane: String, tab: RestoreTab)]) {
+        guard !running else { return }
+        running = true
+        var failed: [String] = []
+        func next(_ n: Int) {
+            guard n < items.count else {
+                running = false
+                let message = "\(items.count - failed.count) of \(items.count) restarted."
+                    + (failed.isEmpty ? "" : " ⚠️ Could not restart: \(failed.joined(separator: ", ")).")
+                Log.info("restore", message)
+                notify("llm-docker restarted", message)
+                return
+            }
+            let item = items[n]
+            guard ITerm.runIn(item.pane, dir: item.tab.dir, command: command(item.tab)) else {
+                failed.append("\(item.tab.project) (\(item.tab.tool))")
+                next(n + 1)
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + relaunchGap) { next(n + 1) }
+        }
+        next(0)
+    }
+
+    /// Longest wait for one Claude to come up before the next tab opens anyway.
+    static let readyWait: TimeInterval = 45
+
+    /// Calls `then` once a session of `project` started after `since` wrote its
+    /// state file, or after `within` seconds at the latest (0 = at once).
+    private static func whenUp(_ project: String, since: Date, within: TimeInterval, then: @escaping () -> Void) {
+        let deadline = since.addingTimeInterval(within)
+        func check() {
+            if isUp(project, since: since) {
+                Log.info("restore", "\(project) is up after \(Int(Date().timeIntervalSince(since)))s")
+                then()
+            } else if Date() >= deadline {
+                if within > 0 { Log.warning("restore", "\(project) not up after \(Int(within))s — opening the next tab anyway") }
+                then()
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { check() }
+            }
+        }
+        check()
+    }
+
+    private static func isUp(_ project: String, since: Date) -> Bool {
+        let files = (try? FileManager.default.contentsOfDirectory(at: Sessions.stateDir, includingPropertiesForKeys: nil)) ?? []
+        return files.contains { url in
+            guard url.pathExtension == "json", url.lastPathComponent != file.lastPathComponent,
+                  let data = try? Data(contentsOf: url),
+                  let state = try? JSONDecoder().decode(SessionState.self, from: data) else { return false }
+            // A NEW session of the project: an older tab of it keeps updating its file too.
+            return state.project == project && state.ended == nil && (state.started ?? 0) >= since.timeIntervalSince1970.rounded(.down)
         }
     }
 

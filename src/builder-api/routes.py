@@ -11,6 +11,7 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import jobs as _jobs                       # noqa: E402
+import messages as _messages               # noqa: E402
 from build_queue import QueueFull          # noqa: E402
 
 
@@ -373,6 +374,56 @@ class RoutesMixin:
 
         self.app.events.append(f"{source_raw}_log", payload)
         return 202, {"ok": True}
+
+    def _ep_message_post(self) -> tuple[int, dict]:
+        """Queue a message to another project for Yaro's approval (messages.py)."""
+        body = self._read_json_body()
+        if body is None:
+            return 400, {"error": "invalid JSON body"}
+        try:
+            sent = _messages.request(self.app.cfg.name, self.headers.get("X-Msg-Key") or "", body)
+        except _messages.MessageError as e:
+            return e.status, {"error": str(e)}
+        self.app.events.append("message", {"id": sent["id"], "to": sent["to"], "status": "waiting for Yaro"})
+        return 202, {**sent, "status": "pending",
+                     "next": f"GET /message_status?id={sent['id']}&wait=600"}
+
+    def _ep_message_status(self, query: dict) -> tuple[int, dict]:
+        try:
+            wait = float((query.get("wait") or ["0"])[0] or "0")
+        except ValueError:
+            return 400, {"error": "wait must be a number of seconds"}
+        try:
+            return 200, _messages.status((query.get("id") or [""])[0], wait=wait)
+        except _messages.MessageError as e:
+            return e.status, {"error": str(e)}
+
+    def _ep_message_inbox(self, query: dict) -> tuple[int, dict]:
+        """The calling tab's mailbox: `session` (its container), `wait` seconds."""
+        try:
+            wait = float((query.get("wait") or ["0"])[0] or "0")
+        except ValueError:
+            return 400, {"error": "wait must be a number of seconds"}
+        try:
+            return 200, _messages.inbox(self.app.cfg.name, self.headers.get("X-Msg-Key") or "",
+                                        (query.get("session") or [""])[0], wait=wait)
+        except _messages.MessageError as e:
+            return e.status, {"error": str(e)}
+
+    def _ep_message_watch(self, query: dict) -> tuple[int, dict]:
+        try:
+            return 200, _messages.watch(self.app.cfg.name, self.headers.get("X-Msg-Key") or "",
+                                        (query.get("session") or [""])[0])
+        except _messages.MessageError as e:
+            return e.status, {"error": str(e)}
+
+    def _ep_message_targets(self) -> tuple[int, dict]:
+        try:
+            running = _messages.targets()
+        except _messages.MessageError as e:
+            return e.status, {"error": str(e)}
+        running.pop(self.app.cfg.name, None)
+        return 200, {"from": self.app.cfg.name, "targets": running}
 
     def _ep_run(self) -> tuple[int, dict]:
         res = self.app.runtime.run()

@@ -206,6 +206,23 @@ enum Prefs {
         }
     }
 
+    /// Project-to-project message permissions, "from→to" → when it ends
+    /// (0 = always). "Until quit" ones live in memory only (Messages.swift).
+    static var messageGrants: [String: Double] {
+        get {
+            let raw = store.dictionary(forKey: "messageGrants") as? [String: Double] ?? [:]
+            let now = Date().timeIntervalSince1970
+            return raw.filter { $0.value == 0 || $0.value > now }
+        }
+        set { store.set(newValue, forKey: "messageGrants") }
+    }
+
+    /// Per permitted pair "from→to": the chat whose tab gets its messages.
+    static var messageTabs: [String: String] {
+        get { store.dictionary(forKey: "messageTabs") as? [String: String] ?? [:] }
+        set { store.set(newValue, forKey: "messageTabs") }
+    }
+
     static func play(_ name: String) {
         guard name != "None" else { return }
         NSSound(named: NSSound.Name(name))?.play()

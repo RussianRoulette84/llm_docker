@@ -2,8 +2,9 @@
 // dropped files and recordings. ~/.llm-docker/dropbox on the Mac is the same
 // folder as /root/.llm-docker/dropbox in every cld/ocd container, so the
 // paths copied to the clipboard work as-is inside Claude.
-// Names start with a kind prefix and the time (ss_, win_, full_, clip_, rec_,
-// drop_). Only the newest Prefs.dropboxKeep entries stay, and together they
+// Names start with a kind prefix and the time (ss_, win_, full_, clip_, sim_,
+// rec_, drop_; sim_ = iOS Simulator shots from the Builder API's sim-shot
+// job). Only the newest Prefs.dropboxKeep entries stay, and together they
 // stay under Prefs.dropboxMaxGB; older ones go to the macOS Trash. The menu's
 // Dropbox submenu cleans one kind (or all) by hand.
 import AppKit
@@ -12,14 +13,14 @@ enum Dropbox {
     static let hostDir = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".llm-docker/dropbox", isDirectory: true)
     static let containerDir = "/root/.llm-docker/dropbox"
-    static let prefixes = ["ss_", "win_", "full_", "clip_", "rec_", "drop_"]
+    static let prefixes = ["ss_", "win_", "full_", "clip_", "sim_", "rec_", "drop_"]
 
     enum Kind: String, CaseIterable {
         case images, recordings, drops
 
         var prefixes: [String] {
             switch self {
-            case .images: return ["ss_", "win_", "full_", "clip_"]
+            case .images: return ["ss_", "win_", "full_", "clip_", "sim_"]
             case .recordings: return ["rec_"]
             case .drops: return ["drop_"]
             }

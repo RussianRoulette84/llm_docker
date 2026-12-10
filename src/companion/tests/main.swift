@@ -115,6 +115,25 @@ func testRestore() {
     check(Restore.command(tab("cld", "x; rm -rf ~", true)) == "cld -c -a", "an odd chat id never reaches the shell")
 }
 
+func testMessages() {
+    print("◆ project messages")
+    let raw = "hi\u{1B}[31mred\r\nline2\u{202E}evil\u{200B}\tok\u{07}"
+    check(Messages.clean(raw) == "hi[31mred\nline2evil\tok", "escapes and hidden characters are removed")
+    let line = #"{"id":"0123456789abcdef","thread":"00000000000000aa","from":"alpha","from_session":"claude-alpha-1","to":"beta","text":"do X\u001b[2J","ts":0,"files":["/root/.llm-docker/dropbox/a.png"]}"#
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    guard let req = try? decoder.decode(MessageRequest.self, from: Data(line.utf8)) else {
+        check(false, "a request line decodes")
+        return
+    }
+    let pasted = Messages.pasteText(req)
+    check(pasted.hasPrefix("📨 Message from alpha") && pasted.hasSuffix("do X[2J"), "pasted text names the sender, nothing hidden")
+    check(pasted.contains("/msg reply 0123456789abcdef") && pasted.contains("thread 00000000000000aa"), "pasted text says how to answer")
+    check(pasted.contains("Attached: /root/.llm-docker/dropbox/a.png"), "attached files are listed")
+    check(req.fromSession == "claude-alpha-1" && !req.toAll, "sender tab decoded")
+    check(MessageGrant.label(minutes: 15) == "15 min" && MessageGrant.label(minutes: 240) == "4 h", "duration labels")
+}
+
 guard CommandLine.arguments.count > 1 else {
     print("usage: companion-tests <tests dir>")
     exit(2)
@@ -126,5 +145,6 @@ do {
 }
 testTabColors(URL(fileURLWithPath: CommandLine.arguments[1]))
 testRestore()
+testMessages()
 print(failures == 0 ? "◆ all companion tests passed" : "◆ \(failures) companion test(s) failed")
 exit(failures == 0 ? 0 : 1)

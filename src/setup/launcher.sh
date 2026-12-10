@@ -127,7 +127,7 @@ _teardown_builder_api() {
     fi
     # Only the window that started the daemon stops it.
     if [ "${_BUILDER_API_SHARED:-0}" != "1" ]; then
-        lsof -ti :"$_BUILDER_API_PORT" 2>/dev/null | xargs kill 2>/dev/null || true
+        lsof -ti tcp:"$_BUILDER_API_PORT" -sTCP:LISTEN 2>/dev/null | xargs kill 2>/dev/null || true
     fi
 }
 
@@ -139,6 +139,18 @@ _teardown_builder_api() {
 # a [project.<NAME>] block (bare OR quoted: [project."NAME"]). If FIELD is
 # "--exists", prints "yes" on match. Otherwise prints the first matching
 # field value from within the block. Exit 0 on hit, 1 on miss.
+# _project_api_port NAME — the port of project NAME's Builder API:
+# per-project shard → base → llm-docker.conf → 6666. The daemon binds it and
+# the project's container is told the same, so its calls reach its OWN daemon.
+_project_api_port() {
+    local port
+    port="$(_project_shard_lookup "$1" port 2>/dev/null)"
+    if [ -z "${port:-}" ]; then
+        port="$(_read_env_var BUILDER_API_PORT "$SCRIPT_DIR/llm-docker.conf" 2>/dev/null)"
+    fi
+    printf '%s\n' "${port:-6666}"
+}
+
 _project_shard_lookup() {
     local _name="$1" _field="$2"
     local _cfg_dir="${HOME}/.llm-docker/api_config"
@@ -242,13 +254,8 @@ _start_api() {
         return 0
     fi
 
-    # Port precedence: per-project shard → base → llm-docker.conf → 6666.
     local port
-    port="$(_project_shard_lookup "$project_name" port 2>/dev/null)"
-    if [ -z "${port:-}" ]; then
-        port="$(_read_env_var BUILDER_API_PORT "$SCRIPT_DIR/llm-docker.conf" 2>/dev/null)"
-    fi
-    port="${port:-6666}"
+    port="$(_project_api_port "$project_name")"
     # Record for teardown on launcher exit (see _teardown_builder_api).
     _BUILDER_API_PORT="$port"
 
@@ -259,7 +266,7 @@ _start_api() {
     _BUILDER_API_SHARED=0
     if command -v lsof >/dev/null 2>&1; then
         local _api_existing_pid
-        _api_existing_pid=$(lsof -ti :"$port" 2>/dev/null | head -1)
+        _api_existing_pid=$(lsof -ti tcp:"$port" -sTCP:LISTEN 2>/dev/null | head -1)
         if [ -n "$_api_existing_pid" ]; then
             _BUILDER_API_SHARED=1
             _log "$_tag" "builder-api already running on port $port — sharing it (PID $_api_existing_pid)"

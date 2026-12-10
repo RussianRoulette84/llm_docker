@@ -51,6 +51,10 @@ final class MenuController: NSObject, NSMenuDelegate {
         menu.addItem(alerts)
         menu.addItem(item("Settings…", #selector(showSettings), key: ",", icon: "gearshape"))
         menu.addItem(.separator())
+        let restart = item(Restore.running ? "Reopening sessions…" : "Restart llm-docker…", #selector(restartAll),
+                           icon: "arrow.clockwise")
+        restart.isEnabled = !Shutdown.shared.running && !Restore.running
+        menu.addItem(restart)
         let off = item(Shutdown.shared.running ? "Turning off…" : "Turn off llm-docker…", #selector(turnOff), icon: "power")
         off.isEnabled = !Shutdown.shared.running
         menu.addItem(off)
@@ -232,6 +236,10 @@ final class MenuController: NSObject, NSMenuDelegate {
 
     @objc private func restoreSessions() {
         Restore.run()
+    }
+
+    @objc private func restartAll() {
+        Shutdown.shared.confirmAndRestart()
     }
 
     @objc private func turnOff() {

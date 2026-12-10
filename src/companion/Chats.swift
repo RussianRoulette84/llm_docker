@@ -63,6 +63,12 @@ enum Chats {
         return title
     }
 
+    /// One Claude chat file's title (cached like the menu's); "" when it's gone.
+    static func title(ofChat url: URL) -> String {
+        guard let date = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date else { return "" }
+        return title(of: url, changed: date)
+    }
+
     /// The newest /rename title, else Claude's newest title, else the first prompt.
     private static func readTitle(_ url: URL) -> String {
         guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {

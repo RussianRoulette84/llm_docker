@@ -145,7 +145,7 @@ restart_running_daemons() {
             }
         ' "$f")
         [ -z "$port" ] && continue
-        pid=$(lsof -ti :"$port" 2>/dev/null | head -1)
+        pid=$(lsof -ti tcp:"$port" -sTCP:LISTEN 2>/dev/null | head -1)
         if [ -n "$pid" ]; then
             kill "$pid" 2>/dev/null && {
                 echo "${G}↻${RST} killed daemon on port $port (PID $pid, project $(basename "$f" .toml))"

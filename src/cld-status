@@ -31,6 +31,7 @@ import shutil
 import re
 import signal
 import hashlib
+import json
 import subprocess
 import sys
 import threading
@@ -40,6 +41,7 @@ from pathlib import Path
 from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "builder-api"))
+from messages import chat_title, host_transcript  # noqa: E402
 from pane_fit import PaneFit  # noqa: E402
 
 
@@ -196,9 +198,10 @@ def iterm_tab_color(name: str, window: int = 1) -> str:
 
 
 # ── docker introspection ──────────────────────────────────────────────
-def list_cld_containers() -> list[tuple[str, str, str, str]]:
-    """Return [(container_id, project_name, started_at_iso, tool), …] for every
-    running llm-docker container — cld AND ocd. `tool` is "cld" or "ocd"."""
+def list_cld_containers() -> list[tuple[str, str, str, str, str]]:
+    """Return [(container_id, project_name, started_at_iso, tool, name), …] for
+    every running llm-docker container — cld AND ocd. `tool` is "cld" or "ocd",
+    `name` the container name."""
     try:
         out = subprocess.run(
             [
@@ -210,7 +213,7 @@ def list_cld_containers() -> list[tuple[str, str, str, str]]:
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return []
-    containers: list[tuple[str, str, str, str]] = []
+    containers: list[tuple[str, str, str, str, str]] = []
     for line in out.stdout.strip().splitlines():
         if not line:
             continue
@@ -230,8 +233,29 @@ def list_cld_containers() -> list[tuple[str, str, str, str]]:
         # from their name (opencode-PROJECT-PORT / claude-PROJECT-PORT).
         if not tool_label:
             tool_label = "opencode" if "opencode" in name else "claude"
-        containers.append((cid, project, created_at, "ocd" if tool_label == "opencode" else "cld"))
+        containers.append((cid, project, created_at, "ocd" if tool_label == "opencode" else "cld", name))
     return containers
+
+
+# ── session names ─────────────────────────────────────────────────────
+# A cld row shows its tab's chat title (/rename, else Claude's own title,
+# else the first prompt) — the same name /msg targets show. Read from the
+# chat file the state file points to, at most every TITLE_TTL_S per tab.
+STATE_DIR = Path.home() / ".llm-docker" / "state"
+TITLE_TTL_S = 30
+LABEL_W = 10
+_titles: dict[str, tuple[float, str]] = {}
+
+
+def session_label(name: str, tool: str) -> str:
+    """The row's tab name, cut to LABEL_W; the tool ("cld"/"ocd") when unknown."""
+    hit = _titles.get(name)
+    if hit is None or time.time() - hit[0] > TITLE_TTL_S:
+        title = chat_title(tab_chat(name)) if tool == "cld" and name else ""
+        hit = (time.time(), title)
+        _titles[name] = hit
+    label = hit[1] or tool
+    return label if len(label) <= LABEL_W else label[:LABEL_W - 1] + "…"
 
 
 def fmt_uptime(created_at: str) -> str:
@@ -254,41 +278,27 @@ def fmt_uptime(created_at: str) -> str:
     return f"{h}h{m:02d}m"
 
 
-# Bind-mount used by cld: ~/.llm-docker/claude/.claude → /root/.claude inside
-# the container. Claude Code writes its session transcripts to
-# /root/.claude/projects/-root-Projects-<name>/<uuid>.jsonl, so on the host
-# (where cld-status runs) the same file is reachable via:
-#   ~/.llm-docker/claude/.claude/projects/-root-Projects-<name>/<uuid>.jsonl
-_CLAUDE_SESSIONS_ROOT = Path.home() / ".llm-docker/claude/.claude/projects"
+def tab_chat(name: str) -> Path | None:
+    """The chat file this tab is on (from its state file), None when unknown."""
+    try:
+        state = json.loads((STATE_DIR / f"{name}.json").read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        sys.stderr.write(f"Error: cld-status: cannot read the state of {name}: {e}\n")
+        return None
+    return host_transcript(state.get("transcript") or "")
 
 
-def claude_ctx_size(project_name: str) -> tuple[int, str]:
-    """Return (bytes, session_id_short) for the most recently written Claude
-    session transcript belonging to this project. Returns (0, '') if no
-    session is found. The byte count is a proxy for context usage — actual
-    tokens are ~bytes/4 but post-compaction the model sees less than what
-    the file holds; treat it as 'work done', not 'tokens in window'."""
-    if not _CLAUDE_SESSIONS_ROOT.is_dir():
-        return (0, "")
-    project_dir = _CLAUDE_SESSIONS_ROOT / f"-root-Projects-{project_name}"
-    if not project_dir.is_dir():
-        return (0, "")
+def chat_size(name: str) -> int:
+    """Bytes of this tab's chat file (0 when unknown). A proxy for context
+    usage — tokens are ~bytes/4, and after a compaction the model sees less
+    than the file holds; read it as 'work done', not 'tokens in window'."""
+    chat = tab_chat(name)
     try:
-        sessions = sorted(
-            project_dir.glob("*.jsonl"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
+        return chat.stat().st_size if chat else 0
     except OSError:
-        return (0, "")
-    if not sessions:
-        return (0, "")
-    latest = sessions[0]
-    try:
-        size = latest.stat().st_size
-    except OSError:
-        return (0, "")
-    return (size, latest.stem[:8])
+        return 0
 
 
 def fmt_bytes(b: float) -> str:
@@ -423,12 +433,12 @@ def render(
     # prefix ("proj:<11" + space = 12) and the stats suffix
     # (" NNN% mNNN%" = 13). Recomputed every render so it tracks resizes.
     cols = shutil.get_terminal_size((40, 20)).columns
-    spark_width = max(8, cols - 29)
+    spark_width = max(8, cols - 26 - LABEL_W)
     out: list[str] = []
     out.append(_titlebar(f"llm · status · {time.strftime('%H:%M:%S')}"))
     if not containers:
         out.append(f"{D}  no containers running{RST}\n")
-    for cid, proj, created_at, tool in containers:
+    for cid, proj, created_at, tool, name in containers:
         cid_short = cid[:12]
         s = stats.get(cid_short, {"cpu": 0.0, "mem": 0.0,
                                   "net_rx_rate": 0.0, "net_tx_rate": 0.0,
@@ -440,17 +450,17 @@ def render(
         tx_rate = s.get("net_tx_rate", 0.0)
         pids = s.get("pids", 0)
         uptime = fmt_uptime(created_at)
-        # Transcript size is a Claude-only measure (OpenCode keeps its history
-        # in one shared SQLite file, not per-project transcripts).
+        # Chat file size is a Claude-only measure (OpenCode keeps its history
+        # in one shared SQLite file, not per-tab chat files).
         if tool == "cld":
-            ctx_bytes, _sess = claude_ctx_size(proj)
+            ctx_bytes = chat_size(name)
             ctx_short = fmt_bytes(ctx_bytes) if ctx_bytes else "—"
         else:
             ctx_short = "—"
-        # Line 1: project + tool tag + sparkline (project color) + cpu% + mem%
+        # Line 1: project + tab name + sparkline (project color) + cpu% + mem%
         col = project_color(proj)
         out.append(
-            f"{col}{proj:<11}{RST} {D}{tool}{RST} {col}{spark}{RST} "
+            f"{col}{proj:<11}{RST} {D}{session_label(name, tool):<{LABEL_W}}{RST} {col}{spark}{RST} "
             f"{cpu:4.0f}% {D}m{RST}{mem:4.0f}%\n"
         )
         # Line 2: net + up + pids + ctx (all dim labels)
@@ -539,7 +549,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         play = count_processes("playwright")
 
         # Derive net rates per container; update cpu history.
-        for cid, _proj, _created, _tool in containers:
+        for cid, _proj, _created, _tool, _name in containers:
             cid_short = cid[:12]
             s = stats.get(cid_short)
             if s is None:
@@ -558,7 +568,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             last_net[cid] = {"rx": s["net_rx"], "tx": s["net_tx"], "ts": now}
 
         # Evict history for containers that disappeared.
-        alive = {cid for cid, _proj, _created, _tool in containers}
+        alive = {cid for cid, _proj, _created, _tool, _name in containers}
         for dead in [k for k in cpu_history if k not in alive]:
             cpu_history.pop(dead, None)
             last_net.pop(dead, None)

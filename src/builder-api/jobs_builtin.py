@@ -14,9 +14,12 @@ first request.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from jobs import Job, parse_jobs
+
+SIM_SHOT = str(Path(__file__).resolve().parent / "sim_shot.py")
 
 BUILTIN_JOBS_RAW: dict[str, dict] = {
     "git-status": {
@@ -75,6 +78,20 @@ BUILTIN_JOBS_RAW: dict[str, dict] = {
                 "description": "Path relative to project root (no leading /, no ..)",
             },
         },
+    },
+    # iOS Simulator (macOS host): what's running, and screenshots of it into
+    # the dropbox (/root/.llm-docker/dropbox/sim_*.png in the container).
+    "sim-list": {
+        "command": "python3",
+        "args": [SIM_SHOT, "list"],
+        "timeout_s": 30,
+        "description": "Running iOS Simulators: name · OS · id",
+    },
+    "sim-shot": {
+        "command": "python3",
+        "args": [SIM_SHOT, "shot"],
+        "timeout_s": 60,
+        "description": "Screenshot every running iOS Simulator into the dropbox (prints the paths)",
     },
 }
 

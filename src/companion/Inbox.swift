@@ -1,19 +1,24 @@
-// Inbox — follows ~/.llm-docker/alerts/alerts.jsonl like `tail -f` and hands
-// every new line on. Writers (container hooks, launcher, Builder API) only ever
+// Inbox — follows a JSON-lines file like `tail -f` and hands every new line
+// on: ~/.llm-docker/alerts/alerts.jsonl, and messages/requests.jsonl. Writers (container hooks, launcher, Builder API) only ever
 // append one whole line per write. Lines from before the app started are skipped.
 import Foundation
 
 final class Inbox {
     static let maxBytes: UInt64 = 1_000_000
 
-    let url = FileManager.default.homeDirectoryForCurrentUser
+    static let alerts = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".llm-docker/alerts/alerts.jsonl")
+
+    let url: URL
+    private let tag: String
     private let onLine: (Data) -> Void
     private var offset: UInt64 = 0
     private var partial = Data()
     private var timer: Timer?
 
-    init(onLine: @escaping (Data) -> Void) {
+    init(url: URL = Inbox.alerts, tag: String = "alerts", onLine: @escaping (Data) -> Void) {
+        self.url = url
+        self.tag = tag
         self.onLine = onLine
     }
 
@@ -22,12 +27,12 @@ final class Inbox {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
         } catch {
-            Log.error("alerts", "cannot create \(url.deletingLastPathComponent().path): \(error.localizedDescription)")
+            Log.error(tag, "cannot create \(url.deletingLastPathComponent().path): \(error.localizedDescription)")
         }
         offset = size()
-        Log.info("alerts", "inbox starts at byte \(offset)")
+        Log.info(tag, "inbox starts at byte \(offset)")
         timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.poll() }
-        Log.info("alerts", "following \(url.path)")
+        Log.info(tag, "following \(url.path)")
     }
 
     private func size() -> UInt64 {
@@ -54,7 +59,7 @@ final class Inbox {
             offset += UInt64(data.count)
             partial.append(data)
         } catch {
-            Log.error("alerts", "cannot read inbox: \(error.localizedDescription)")
+            Log.error(tag, "cannot read inbox: \(error.localizedDescription)")
             return
         }
         while let nl = partial.firstIndex(of: 0x0A) {
@@ -73,9 +78,9 @@ final class Inbox {
             try fh.truncate(atOffset: 0)
             try fh.close()
             offset = 0
-            Log.info("alerts", "inbox passed 1 MB — emptied it")
+            Log.info(tag, "inbox passed 1 MB — emptied it")
         } catch {
-            Log.error("alerts", "cannot empty inbox: \(error.localizedDescription)")
+            Log.error(tag, "cannot empty inbox: \(error.localizedDescription)")
         }
     }
 }

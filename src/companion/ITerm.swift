@@ -231,6 +231,37 @@ enum ITerm {
         return run(src)?.stringValue == "ok"
     }
 
+    /// Runs `cd '<dir>' && <command>` in the existing pane `session` (Restart
+    /// llm-docker: the tab stays, only cld/ocd comes back). `command` is fixed
+    /// by the caller. Ctrl+U first wipes anything left on the input line.
+    @discardableResult
+    static func runIn(_ session: String, dir: String, command: String) -> Bool {
+        let id = validSession(session)
+        let path = validPath(dir)
+        guard !id.isEmpty, !path.isEmpty, isRunning else {
+            Log.error("iterm", "refused to run in pane \(session) / folder \(dir)")
+            return false
+        }
+        let src = """
+        tell application id "\(bundleId)"
+            repeat with w in windows
+                repeat with t in tabs of w
+                    repeat with s in sessions of t
+                        if unique id of s is "\(id)" then
+                            tell s to write text (character id 21) newline no
+                            tell s to write text "cd '\(path)' && \(command)"
+                            return "ok"
+                        end if
+                    end repeat
+                end repeat
+            end repeat
+            return "missing"
+        end tell
+        """
+        Log.info("iterm", "rerun in \(id): \(command) in \(path)")
+        return run(src)?.stringValue == "ok"
+    }
+
     /// Closes the tab holding `session` (its side panels go with it).
     @discardableResult
     static func closeTab(_ session: String) -> Bool {
@@ -243,6 +274,43 @@ enum ITerm {
                     repeat with s in sessions of t
                         if unique id of s is "\(id)" then
                             close t
+                            return "ok"
+                        end if
+                    end repeat
+                end repeat
+            end repeat
+            return "missing"
+        end tell
+        """
+        return run(src)?.stringValue == "ok"
+    }
+
+    /// Pastes `text` into `session` as ONE block (bracketed paste, so newlines
+    /// don't send it early), then presses Enter. The text goes through a file,
+    /// never into the script's source, so nothing in it can change the script.
+    @discardableResult
+    static func paste(_ text: String, into session: String) -> Bool {
+        let id = validSession(session)
+        guard !id.isEmpty, isRunning else { return false }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("llm-msg-\(UUID().uuidString).txt")
+        do {
+            try Data(text.utf8).write(to: file, options: [.atomic])
+        } catch {
+            Log.error("iterm", "cannot write message file: \(error.localizedDescription)")
+            return false
+        }
+        defer { try? FileManager.default.removeItem(at: file) }
+        let src = """
+        set msg to read (POSIX file "\(file.path)") as «class utf8»
+        set esc to character id 27
+        tell application id "\(bundleId)"
+            repeat with w in windows
+                repeat with t in tabs of w
+                    repeat with s in sessions of t
+                        if unique id of s is "\(id)" then
+                            tell s to write text (esc & "[200~" & msg & esc & "[201~") newline no
+                            delay 0.3
+                            tell s to write text (character id 13) newline no
                             return "ok"
                         end if
                     end repeat

@@ -31,6 +31,8 @@ struct SessionState: Decodable {
     let transcript: String?
     let updated: Double?
     let ended: Double?
+    /// When this session's state file was started (a reused file starts over).
+    let started: Double?
 }
 
 /// The account's usage limits as last seen. `live` = from a running session.

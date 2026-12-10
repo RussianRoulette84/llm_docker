@@ -64,6 +64,7 @@ Specifically NEVER bullet:
 - **`CLAUDE.md` / `AGENTS.md` / project house-rules** — internal authoring, not product.
 - **Pure docs churn** — README typo fixes, `docs/*.md` rewrites that don't ship a new behavior. If a doc changed because a feature changed, log the FEATURE, not the doc. The doc isn't the news.
 - **`CHANGELOG.md` itself.**
+- **Bugs that never shipped** — a `[BUG]` only for a bug that exists in the last release (check with `git diff HEAD`); a bug born and fixed inside uncommitted work is not news to a reader and gets no line at all.
 - **`.Trash-*` shuffling** — moves don't equal changes.
 - **`.gitignore` micro-tweaks** — too small to matter, unless they intentionally relax/tighten what's committed in a way users notice.
 - **Refactors that don't change behavior** — go in dev logs ONLY if they materially affect future contributors. Most don't; skip.

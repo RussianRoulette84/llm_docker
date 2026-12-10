@@ -1,6 +1,6 @@
 # 🐳 llm-docker
 
-![Version](https://img.shields.io/badge/Version-v4.1.1-blue?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-v4.2.0-blue?style=for-the-badge)
 ![OpenCode](https://img.shields.io/badge/OpenCode-Supported-00A86B?style=for-the-badge&logo=openai&logoColor=white)
 ![Claude Code](https://img.shields.io/badge/Claude_Code-Supported-D1913C?style=for-the-badge&logo=anthropic&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Isolated-2496ED?style=for-the-badge&logo=docker&logoColor=white)
@@ -117,8 +117,9 @@ Optionally it bind-mounts your `~/Projects` workspace folder into Docker as work
 * ✅ **SSH support (optional)** - Communicate with Claude inside Docker through SSH (useful for Claude orchestrating apps, like `Conductor` for macOS or even VSCode). Public-key auth only (passwords disabled).
 * ✅ **Builder API (optional)** - Local API allowing Docker to Lint/Test/Build/Run/Debug(queued)/ReadLogs/DebugViaWS
 * ✅ **Companion alerts (macOS)** - Popups when Claude/OpenCode finishes or needs you, a long job ends, a container crashes, Docker is down or the vault waits for Touch ID. Only when you're not on that tab; click to jump there.
-* ✅ **Companion control center (macOS)** - Menu-bar app: live sessions with context rings, usage-limit rings, Docker health warnings, "never sleep while LLM-Docker works", quick launch, a Turn off button for bedtime, and a Settings window for `llm-docker.conf`.
-* ✅ **Dropbox (macOS)** - Screenshots (region `Cmd+Shift+1`, window, whole screen), clipboard images, files dropped on the menu icon and short screen recordings land in `~/.llm-docker/dropbox` (same path inside the container), path copied. Tell Claude `/ss` or "see the file I dropped".
+* ✅ **Companion control center (macOS)** - Menu-bar app: live sessions with context rings, usage-limit rings, Docker health warnings, "never sleep while LLM-Docker works", quick launch, Restart (every session stops and comes back in one go) and Turn off buttons, and a Settings window for `llm-docker.conf`.
+* ✅ **Dropbox (macOS)** - Screenshots (region `Cmd+Shift+1`, window, whole screen), clipboard images, files dropped on the menu icon and short screen recordings land in `~/.llm-docker/dropbox` (same path inside the container), path copied. Tell Claude `/ss` or "see the file I dropped". Claude can also screenshot a running iOS Simulator on its own (`sim-shot`).
+* ✅ **Messages between projects (macOS)** - A project's Claude sends another project's Claude a message with `/msg`; you allow or decline it in a popup (once, for 15 min–8 h, until quit, always) and it lands in that project's tab as a prompt. No more copy-pasting between terminals.
 * ✅ **Fixed tab colors** - Every project has its own iTerm tab color (Settings → Tab colors, or `TAB_COLORS` in `llm-docker.conf`); a 2nd / 3rd window of the same project gets a darker / brighter shade.
 
 ### 🔒 Security Features
@@ -267,7 +268,7 @@ Config splits across two files in `src/`. Secrets live in `.env` (gitignored); e
 | `CHECK_UPDATE_EVERY_X_DAYS`     | Min days between update checks (per-tool timer, host-persisted). `0` = check every start, `UPDATE_FORCE=1` overrides once | `7` |
 | `LOG_MAX_KILOBYTES`             | Rotate `logs/llm-docker.log` when exceeded (0 = disable file logging)    | `1024`                    |
 | `BUILDER_API_HOST`              | Hostname the container uses to reach builder-api                        | `host.docker.internal`    |
-| `BUILDER_API_PORT`              | Builder-api daemon port                                                 | `6666`                    |
+| `BUILDER_API_PORT`              | Builder-api port when a project's shard sets none (each tab gets its own project's port) | `6666`                    |
 | `LLM_D0CKER_SHH_EN4BLED`        | Enable sshd inside the container (forces bridge networking)             | `false`                   |
 | `LLM_DOCKER_SSH_PORT`           | Container-side sshd port                                                | `22`                      |
 | `LLM_DOCKER_SSH_HOST_PORT`      | Host port published via `docker -p`                                     | `8884`                    |
@@ -460,6 +461,7 @@ Everything lands in `~/.llm-docker/dropbox`, mounted at the **same path** inside
 | Menu → Screenshot a window (click one) | `win_<time>.png` |
 | Menu → Screenshot whole screen (one file per display) | `full_<time>_1.png` |
 | Menu → Save clipboard image (copied in Slack, a browser, Figma…) | `clip_<time>.png` |
+| Claude itself, any time: Builder API job `sim-shot` — every running iOS Simulator, no clicks (`sim-list` shows which are running) | `sim_<time>_<device>.png` |
 | Drop files or folders on the menu-bar icon | `drop_<time>_<name>` |
 | Menu → Record whole screen / an area (drag it) / a window (click it) — stops on click, 30 s at most | `rec_<time>/` — the `.mov` + `frames/001.png…` (2 per second) so Claude can look at it |
 
@@ -468,15 +470,28 @@ Everything lands in `~/.llm-docker/dropbox`, mounted at the **same path** inside
 * Only `Cmd+Shift+1` has a shortcut out of the box; give the others one in **Settings → Shortcuts**.
 * Your normal `Cmd+Shift+3/4/5` keep saving to the Desktop — the app never touches the system save location.
 
+### 📨 Messages between projects
+
+* A project's Claude (or OpenCode) runs `/msg <project> <text>`. The message goes through its own Builder API to the menu bar app.
+* With several tabs of a project open, the sender can name one (`/msg` lists every open tab with its chat title); otherwise you pick the tab in the popup.
+* A popup shows **from → to**, the whole message (scrollable) and — when the other project has several tabs — which tab gets it. Pick **Once**, **⏱ 15 min / 30 min / 1 h / 4 h / 8 h**, **Until quit** or **Always**, then **Allow** or **Decline**. No answer in 10 minutes = declined.
+* Allowed messages never get typed into a tab, so they can't mix with what you're typing. They go into the tab's mailbox, and its Claude picks them up through a background task (`llm-msg-wait`) that wakes it — busy or idle. A hook reminds Claude to start that task; a card tells you when a message waits unread. OpenCode tabs get the message pasted. Each message starts "📨 Message from …", with the sender's tab name, a message id and a thread id. The agent answers with `/msg reply <id>`, which goes back to the exact tab that asked.
+* The sender waits for your answer as a background task, so it keeps working meanwhile.
+* `/msg all <text>` reaches every running project at once: one popup lists them all, and it always asks.
+* Messages can point to screenshots or files in the dropbox; the popup shows what is attached.
+* A pair with a permission skips the popup and shows a small card instead, and goes to the tab you picked when you allowed it. **Settings → Messages** lists the permissions (remove one and the next message asks again) and the last 50 messages with their outcome.
+* Each project can only send as itself: its container gets its own message key (`~/.llm-docker/messages/keys/`, never mounted into a container). Works for every project — no shard changes. A tab opened before this feature needs a restart.
+
 ### 🖥️ The menu
 
 * **Sessions** — every running cld/ocd with a ring for how full its context is (OpenCode too): `● slav-ai · cld · busy 4m · CPU 12% · 1.2/6 GB · up 2h`. Purple dot = working; a chat that stopped moving for 10 minutes counts as idle (Esc tells nobody). Click → jumps to its iTerm tab. Hold **⌥** for its actions: jump to tab, open project folder, copy chat id, stop this session.
 * **Usage** — rings for the current-session, weekly and Fable weekly limits, with reset times (Central European time), and when you hit the session limit at this pace. With no session open the last known numbers stay, greyed out.
 * **New cld in… / New ocd in…** — projects with a Builder API toml first, then recent ones, each with its chat count. **Click** a project → its last chat (`cld -c`). **Hover** → (opens to the left) its folder, Last chat, New chat, and its 10 newest chats by title (the `cld -cc` list). Side panels (`-a`) only for projects with a toml.
 * **Never sleep while LLM-Docker works** (on by default) — keeps the Mac awake only while a Claude or OpenCode session is busy; the screen may still turn off. A closed MacBook lid still sleeps.
-* **Turn off llm-docker…** — the bedtime button: every session stops normally (chats and the OpenCode database saved, so `cld -c` picks up tomorrow) and their tabs close. Docker Desktop keeps running.
-* **Restore all sessions** — shows up after a Turn off: reopens every cld/ocd tab in the same windows (position, size, tab order), each in its own chat, side panels where they were. Plain shell tabs aren't saved.
-* **Menu-bar icon** — red while Docker is down, a session is near its memory cap, Docker is near its memory or disk limit; blinking red when the current-session usage limit passes 90 %. Hover it for the reason.
+* **Restart llm-docker…** — every cld/ocd exits and starts again in its own tab, same chat, side panels included; the tabs stay open. Sessions stop one at a time and start again 2 seconds apart, so they never write Claude's shared settings file at the same moment.
+* **Turn off llm-docker…** — the bedtime button: every session stops normally, one at a time (chats and the OpenCode database saved, so `cld -c` picks up tomorrow) and their tabs close. Docker Desktop keeps running.
+* **Restore all sessions** — shows up after a Turn off: reopens every cld/ocd tab, one at a time, in the same windows (position, size, tab order), each in its own chat, side panels where they were. Plain shell tabs aren't saved.
+* **Menu-bar icon** — red while Docker is down under open cld/ocd tabs (not after a boot with none), a session is near its memory cap, Docker is near its memory or disk limit; blinking red when the current-session usage limit passes 90 %. Hover it for the reason.
 
 ### ⚙️ Settings
 
@@ -499,7 +514,7 @@ The same app shows its own popups (not macOS Notification Center), top-right, on
 | Needs you | a permission prompt is waiting | stays, amber |
 | Job done / failed | a Builder API job or image build ran ≥ `ALERT_LONG_JOB_S` (30s) | hides / stays if failed |
 | Crashed | a cld/ocd container stopped with an error | stays |
-| Docker down | launch is stuck on Docker Desktop | stays, "Start Docker" button |
+| Docker down | Docker stopped under open tabs, or a launch is stuck on Docker Desktop | stays, "Start Docker" button |
 | Memory / disk high | a session near its memory cap, Docker near its memory or disk limit | stays |
 
 * **Only when you're not looking:** if the alert's iTerm tab is in front, nothing shows. Opening that tab later clears its card.

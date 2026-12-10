@@ -1,3 +1,11 @@
+# v4.2.0 (2026-12-10)
+
+- [NEW] Messages between projects: a project's Claude sends another project's Claude a message with `/msg`, you allow it in a popup (once, 15 min–8 h, until quit, always) and it lands in that tab as a prompt. Answers go back to the exact tab that asked, a message can go to every project at once and carry dropbox files, and Settings → Messages shows permissions and the latest messages. Messages are never typed into a tab: Claude picks them up from its mailbox through a background task, so they can't mix with what you're typing.
+- [NEW] Ability to do iOS Simulator screenshots on demand: every project's Builder API has `sim-list` (what's running) and `sim-shot` (a screenshot of each running simulator into the dropbox)
+- [NEW] Menu → **Restart llm-docker…**: every cld/ocd exits one at a time and starts again in its own tab and chat, 2 seconds apart.
+- [BUG] A project whose shard has its own Builder API port got llm-docker's port in its tab, so `/msg` (and every call) went to the wrong Builder API. Each tab now gets its own project's port.
+- [BUG] "Turn off llm-docker" stops the sessions one after another, so they no longer cut the shared Claude settings file off by saving it at the same moment.
+
 # v4.1.1 (2026-12-05)
 
 - [NEW] MCP side panel (`-a`, under status): each MCP server of the tab's chat with ✓ / ✗ / needs-login health, how many tools it gives the model, calls, errors and average time in this chat, and the last 5 calls live. Works for cld and ocd.

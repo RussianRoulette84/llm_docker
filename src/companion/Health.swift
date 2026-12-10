@@ -1,5 +1,7 @@
 // Health — Docker warnings, checked on every session refresh:
-//   • Docker down                   → urgent card with "Start Docker"
+//   • Docker down                   → urgent card with "Start Docker", only when
+//                                     it stopped under open cld/ocd tabs (silent
+//                                     after a boot with no tabs)
 //   • a session near its memory cap → Prefs.memThreshold (85%)
 //   • Docker as a whole near full   → Prefs.dockerMemThreshold (85%) of the
 //                                     memory Docker Desktop has, all containers
@@ -14,14 +16,17 @@ final class Health {
     private(set) var active: [String: String] = [:]
     private var lastDiskCheck = Date.distantPast
     private var diskProblem: String?
+    /// cld/ocd sessions were running the last time Docker was seen up.
+    private var hadSessions = false
     var onChange: () -> Void = {}
 
     func check(_ s: Sessions) {
         guard let up = s.dockerUp else { return }
         var now: [String: (kind: String, project: String, title: String, message: String)] = [:]
-        if !up {
-            now["docker_down"] = ("docker_down", "", "Docker is down", "Docker Desktop isn't running — cld/ocd can't start.")
-        } else {
+        if up { hadSessions = !s.sessions.isEmpty }
+        if !up, hadSessions {
+            now["docker_down"] = ("docker_down", "", "Docker is down", "Docker Desktop stopped under your open cld/ocd tabs.")
+        } else if up {
             for session in s.sessions where session.memLimit > 0 {
                 let pct = session.memUsed / session.memLimit * 100
                 if pct >= Prefs.memThreshold {

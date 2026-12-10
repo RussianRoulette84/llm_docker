@@ -19,6 +19,8 @@ secrets come from your KeePassXC vault instead of a `.env` file.
   dev server, …) over HTTP — no toolchain baked into the image.
 - Every command the API can run is declared by **you** in one host-owned file.
   A prompt-injected agent can't add or change jobs.
+- The agent can message other projects' agents with `/msg` (Yaro approves each
+  in a popup). Built into every Builder API — nothing to add to your shard.
 
 **Prereqs:** Docker running, llm-docker installed (`cld` on PATH), and on macOS
 **iTerm2** is recommended for the panels (<https://iterm2.com/downloads.html>).

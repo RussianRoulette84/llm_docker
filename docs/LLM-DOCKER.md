@@ -177,6 +177,7 @@ finds the same chats.
 ├── dropbox/                            ← companion app screenshots, clipboard images, dropped files, recordings (/root/.llm-docker/dropbox in-container)
 ├── alerts/alerts.jsonl                 ← companion app alert inbox (/root/.llm-docker/alerts in-container)
 ├── state/<container>.json             ← per-session state for the companion: busy/idle, context %, usage limits (/root/.llm-docker/state in-container)
+├── messages/                           ← project-to-project messages: keys/, requests.jsonl, results/, history.jsonl, inbox/, read/, listening/ (host only, never mounted)
 ├── ssh/                                ← SSHD host keys mount (populated from vault at launch)
 └── api_config/                         ← builder-api host config + per-project shards
     ├── builder-api.toml                ← base file (defaults, verb vocab, language packs)
@@ -200,6 +201,35 @@ outright; everything else routes to the macOS Trash via the builder-api or
 `trash-cli` as fallback. Non-shell delete tools (python `os.remove`, node
 `fs.unlinkSync`, `busybox rm`, `find -delete`, direct syscalls) bypass this
 shim — it's one onion layer, not a complete wall.
+
+**Messages between projects:** `POST /message {to, text}` on a project's own
+Builder API (headers `X-Builder-API-Password` + `X-Msg-Key`) →
+`builder-api/messages.py` checks the key against `~/.llm-docker/messages/keys/<project>`
+(made by `cld.run.sh` / `ocd.run.sh`, handed to that container as `LLM_MSG_KEY`),
+strips terminal escapes and hidden characters, caps 16 KB, and appends one line
+to `messages/requests.jsonl`. The companion (`Messages.swift`) follows it, asks
+in `MessagePanel.swift` unless the pair has a permission (Prefs; "until quit" in
+memory), puts it into the target tab's mailbox `messages/inbox/<container>/`
+(OpenCode: `ITerm.paste`) and writes `messages/results/<id>.json`, which `GET /message_status?id=` reports
+(`expired` after 10 min without one). `GET /message_targets` lists running
+sessions (state files whose container Docker runs) per project, each with its
+`session` (container name) and chat `title`; `POST /message` takes an optional
+`session` to reach one tab — required for another tab of your own project.
+Every request names its sender's tab (`from_session` = `$LLM_CONTAINER_NAME`,
+checked against the sender's running sessions) and gets an `id` plus a
+`thread`; `reply_to: <id>` (only from the project it was sent to) goes back to
+that sender tab in the same thread. `to: "*"` sends to every other running
+project (`fanout`; always one popup, once only). `files` lists dropbox items,
+pasted as container paths. `message_status` takes `&wait=` (≤ 600 s) for a
+background wait. A Claude tab collects its mail with `llm-msg-wait` (mounted
+from `src/docker/`, run as a background task): `GET /message_inbox?session=&wait=`
+(key + own session checked) hands each message over once, moves it to
+`messages/read/`, marks it delivered and touches `messages/listening/<container>`;
+`llm-msg-hook` (SessionStart + UserPromptSubmit) asks `GET /message_watch` and
+tells Claude to start the wait when nobody listens. A permission also remembers the picked tab's chat
+(`Prefs.messageTabs`). Every outcome is added to `messages/history.jsonl`
+(Settings → Messages, last 50). Claude's side: the shared `/msg` skill
+(`src/skills/msg`, installed by step 12).
 
 **Companion state files:** every session keeps `~/.llm-docker/state/<container>.json`
 up to date for the menu-bar companion (session list, context meter, never
@@ -248,12 +278,19 @@ the container at `host.docker.internal:<port>`.
 of TOML files there:
 
 1. **Base:** `~/.llm-docker/api_config/builder-api.toml` — global `[defaults]`,
-   `[verb.<name>]` vocabulary, `[jobs.<name>]` globals (git-status, tree,
-   trash), `[language.<lang>.jobs.<name>]` opt-in packs (python / php /
+   `[verb.<name>]` vocabulary, `[jobs.<name>]` globals,
+   `[language.<lang>.jobs.<name>]` opt-in packs (python / php /
    node / compose).
 2. **Per-project shard:** `~/.llm-docker/api_config/<name>.toml` — verb
    implementations + named jobs for one project. Loaded when the project
    basename matches.
+
+Every project also gets the built-in jobs from `builder-api/jobs_builtin.py`
+without any toml: `git-status`, `git-log`, `tree`, `trash`, and on macOS
+`sim-list` / `sim-shot` (running iOS Simulators; `sim-shot` saves a
+screenshot of each into the dropbox as `sim_<time>_<device>.png`, via
+`builder-api/sim_shot.py` and `xcrun simctl`). A shard job with the same name
+replaces a built-in.
 
 Per-project `.builder-api.toml` files inside the project tree are NOT read —
 the daemon refuses to load anything from container-writable paths (security

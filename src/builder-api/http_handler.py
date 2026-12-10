@@ -249,6 +249,31 @@ class BuilderHandler(RoutesMixin, BaseHTTPRequestHandler):
                 return
             self._serve_json(*self._ep_log_post())
             return
+        if route == ("POST", "/message"):
+            if not self._maybe_auth(read=False):
+                return
+            self._serve_json(*self._ep_message_post())
+            return
+        if route == ("GET", "/message_status"):
+            if not self._maybe_auth(read=True):
+                return
+            self._serve_json(*self._ep_message_status(query))
+            return
+        if route == ("GET", "/message_inbox"):
+            if not self._maybe_auth(read=True):
+                return
+            self._serve_json(*self._ep_message_inbox(query))
+            return
+        if route == ("GET", "/message_watch"):
+            if not self._maybe_auth(read=True):
+                return
+            self._serve_json(*self._ep_message_watch(query))
+            return
+        if route == ("GET", "/message_targets"):
+            if not self._maybe_auth(read=True):
+                return
+            self._serve_json(*self._ep_message_targets())
+            return
         if route == ("POST", "/run"):
             if not self._maybe_auth(read=False):
                 return

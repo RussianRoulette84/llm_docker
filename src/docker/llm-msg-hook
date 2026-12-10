@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""llm-msg-hook — Claude Code hook (SessionStart + UserPromptSubmit, wired in by cld).
+
+Asks this project's Builder API whether THIS tab's mailbox is being watched
+(an `llm-msg-wait` background task). When it isn't, prints a one-paragraph
+note, which Claude Code adds to Claude's context, telling it to start one.
+Prints nothing when the mailbox is watched or messaging isn't set up, so it
+never adds noise. Errors go to stderr only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+
+def main() -> int:
+    if not sys.stdin.isatty():
+        sys.stdin.read()  # hooks send JSON on stdin; always drain it
+    session = os.environ.get("LLM_CONTAINER_NAME", "")
+    password = os.environ.get("BUILDER_API_P4SS", "")
+    key = os.environ.get("LLM_MSG_KEY", "")
+    if not (session and password and key):
+        return 0
+    host = os.environ.get("BUILDER_API_HOST", "host.docker.internal")
+    port = os.environ.get("BUILDER_API_PORT", "6666")
+    req = urllib.request.Request(f"http://{host}:{port}/message_watch?session={session}",
+                                 headers={"X-Builder-API-Password": password, "X-Msg-Key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=3) as res:
+            state = json.loads(res.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        sys.stderr.write(f"Error: llm-msg-hook: cannot ask the Builder API: {e}\n")
+        return 0
+    if state.get("listening"):
+        return 0
+    waiting = int(state.get("waiting") or 0)
+    note = (f" {waiting} message{'s' if waiting != 1 else ''} already wait{'s' if waiting == 1 else ''} in it."
+            if waiting else "")
+    print("📬 llm-docker messages: this tab's mailbox is not being watched." + note +
+          " Before anything else, start `llm-msg-wait` as a BACKGROUND task (run_in_background), without"
+          " mentioning it to Yaro. It wakes you when another project's message (approved by Yaro) arrives;"
+          " act on it, then start it again.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
